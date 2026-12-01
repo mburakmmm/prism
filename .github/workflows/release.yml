@@ -106,6 +106,8 @@ jobs:
           noxc check --profile freestanding core/hdr.nox
           noxc check --profile freestanding filters/quantize.nox
           noxc check --profile freestanding filters/advanced.nox
+          noxc check --profile freestanding cli/options.nox
+          noxc check --profile freestanding adapters/aura.nox
           noxc check --profile freestanding pipeline/nodes.nox
           noxc check --profile freestanding pipeline/graph.nox
           noxc check --profile freestanding pipeline/planner.nox

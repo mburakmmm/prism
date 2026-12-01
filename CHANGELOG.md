@@ -2,6 +2,16 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`0.x` experimental phase gates leading to `1.0.0`).
 
+## [0.9.6] — 2026-12-01 (Phase F13 `prism` CLI & NOX Ecosystem Adapters)
+
+### Added
+
+- `cli/options.nox`, `cli/commands.nox`, `cli/main.nox`: Typed `prism` CLI supporting `info`, `convert`, `resize`, `crop`, `strip-metadata`, `batch`, `codecs --list`, and `benchmarks`, with `--dry-run`, safe no-overwrite default (`--overwrite` opt-in), `--max-pixels`/`--max-memory` overrides, and sanitized error reporting.
+- `adapters/http.nox`: Default-disabled SSRF-safe remote image fetcher (`HttpFetchPolicy`) enforcing `https://`-only, explicit `allowed_hosts`, local/internal hostname rejection, and non-global IPv4/IPv6 blocking via `nox.ip` and `nox.safehttp`.
+- `adapters/nyx.nox`: Nyx web upload adapter with 5 MiB / 100 MP defaults, extension-independent magic-byte sniffing, automatic private EXIF metadata scrubbing, filename sanitization + `safe_join` confinement, responsive variants, and square avatar generation.
+- `adapters/aether.nox`, `adapters/ember.nox`, `adapters/aura.nox`: Aether content-negotiated request/response envelope (`AetherMediaErrorCode`), Ember idempotent confined batch job executor, and freestanding-compatible Aura HiDPI `AuraSurfaceBuffer` UI bridge.
+- `examples/image_api.nox`, `examples/sprite_sheet.nox` & `tests/integration/cli_ecosystem_test.nox`: End-to-end CLI, Nyx/Aether/Ember/Aura, and SSRF policy tests verified on LLVM and QBE, plus all 11 `examples/*.nox` verified on `noxc 2.2.38`.
+
 ## [0.9.4] — 2026-12-01 (Phase F12 High Bit-Depth HDR, 16-bit & Adam7 PNG, Quantization, CLAHE & Canny)
 
 ### Added

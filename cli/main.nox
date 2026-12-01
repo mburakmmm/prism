@@ -1,0 +1,17 @@
+import nox.os
+from cli.commands import CliResult, run_cli
+
+argv: list[str] = []
+argc: int = nox.os.arg_count()
+idx: int = 1
+while idx < argc:
+    argv.append(nox.os.arg(idx))
+    idx += 1
+
+res: CliResult = run_cli(argv)
+if res.stdout != "":
+    print(res.stdout)
+if res.stderr != "":
+    print(res.stderr)
+if res.exit_code != 0:
+    nox.os.exit(res.exit_code)

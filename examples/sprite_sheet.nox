@@ -1,0 +1,16 @@
+from prism import BlendMode, Image, Layer, Pixel, composite_layers, crop_image, new_image
+
+# Build a 4-frame 16x16 horizontal sprite sheet (64x16)
+sheet_bg: Image = new_image(64, 16, Pixel.transparent())
+f0: Image = new_image(16, 16, Pixel.rgba(255, 64, 64, 255))
+f1: Image = new_image(16, 16, Pixel.rgba(64, 255, 64, 255))
+f2: Image = new_image(16, 16, Pixel.rgba(64, 64, 255, 255))
+f3: Image = new_image(16, 16, Pixel.rgba(255, 220, 64, 255))
+
+layers: list[Layer] = [Layer(f0, 0, 0, 1.0, BlendMode.NORMAL, True), Layer(f1, 16, 0, 1.0, BlendMode.NORMAL, True), Layer(f2, 32, 0, 1.0, BlendMode.NORMAL, True), Layer(f3, 48, 0, 1.0, BlendMode.NORMAL, True)]
+sheet: Image = composite_layers(sheet_bg, layers)
+
+# Slice frame 2 (at x=32) back out
+sliced: Image = crop_image(sheet, 32, 0, 16, 16)
+px: Pixel = sliced.get_pixel(8, 8)
+print("sprite_sheet-ok " + str(sheet.width()) + "x" + str(sheet.height()) + " sliced=" + str(px.r) + "," + str(px.g) + "," + str(px.b))

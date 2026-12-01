@@ -3,9 +3,9 @@
 > **Verified with:** `noxc 2.2.38` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host verified:** macOS arm64 (Apple Silicon) — LLVM and QBE backends  
 > **Date:** 2026-12-01  
-> **Active Release:** `v0.9.4` (Phases F0–F12 Complete)
+> **Active Release:** `v0.9.6` (Phases F0–F13 Complete)
 
-## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming & HDR (`v0.9.4`)
+## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming, HDR, CLI & Adapters (`v0.9.6`)
 
 | Capability | Status | Module | Backends Verified | Notes |
 |---|---|---|---|---|
@@ -33,6 +33,8 @@
 | Pipeline DAG, Algebraic Planner, Halo-Aware Tiling & LRU Cache | **VERIFIED** | `pipeline/nodes.nox`, `pipeline/graph.nox`, `pipeline/planner.nox`, `pipeline/tiles.nox`, `pipeline/cache.nox`, `pipeline/executor.nox` | LLVM, QBE, Freestanding | `PipelineGraph`, `optimize_pipeline`, `execute_tiled_node`, `PlanCache` (`max_bytes` LRU), 1,000 random pipeline equivalence verified |
 | Windowed Scanline Streaming, Confined SpillManager & Parallel Spawn Batch/Tiles | **VERIFIED** | `pipeline/streaming.nox`, `pipeline/parallel.nox` | LLVM, QBE (`--strict-spawn-shared`) | `StreamImageReader`/`StreamImageWriter` (`with` protocol, atomic commit), `SpillManager` (`max_temp_bytes`), `execute_tiled_node_parallel`, `BatchProcessor` (`FAIL_FAST`/`COLLECT_ERRORS`) |
 | Median-Cut Quantization, Dithering, CLAHE & Canny Edge Detection | **VERIFIED** | `filters/quantize.nox`, `filters/advanced.nox` | LLVM, QBE, Freestanding | `build_median_cut_palette`, `quantize_image` (`NONE`/`FLOYD_STEINBERG`/`ORDERED_BAYER4`), `clahe`, `canny_edges` |
+| `prism` CLI (`info`, `convert`, `resize`, `crop`, `strip-metadata`, `batch`, `codecs`, `benchmarks`) | **VERIFIED** | `cli/options.nox`, `cli/commands.nox`, `cli/main.nox` | LLVM, QBE (`cli/options.nox` Freestanding) | `--dry-run`, no-overwrite default (`--overwrite`), `--max-pixels`, `--max-memory`, sanitized errors |
+| NOX Ecosystem Adapters (Nyx, Aether, Ember, Aura, SSRF-Safe HTTP) | **VERIFIED** | `adapters/nyx.nox`, `adapters/aether.nox`, `adapters/ember.nox`, `adapters/aura.nox`, `adapters/http.nox` | LLVM, QBE (`adapters/aura.nox` Freestanding) | 5 MiB / 100 MP Nyx upload guard, Aether content negotiation, Ember idempotency, Aura HiDPI surface, default-off SSRF-safe HTTPS fetch |
 
 ## 2. Codec Support Matrix (`v0.8.5`)
 
@@ -51,9 +53,9 @@
 
 | Target / Profile | Core, Transform, Metadata & DEFLATE Kernels | File I/O (`PPM`/`PGM`/`BMP`/`PNG`/`GIF`) | Concurrency (`spawn`) | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 15 test suites passed (`noxc 2.2.38`) |
-| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 15 test suites passed (`noxc 2.2.38`) |
-| **Freestanding (`--profile freestanding`)** | **VERIFIED** (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/*`, `codecs/deflate.nox`, `codecs/sniff.nox`, `codecs/registry.nox`, `codecs/*_adapter.nox`, `codecs/gif.nox`) | N/A (No OS FS) | N/A | 52 pure modules pass freestanding type-check |
+| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 16 test suites passed (`noxc 2.2.38`) |
+| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 16 test suites passed (`noxc 2.2.38`) |
+| **Freestanding (`--profile freestanding`)** | **VERIFIED** (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/*`, `cli/options.nox`, `adapters/aura.nox`, `codecs/deflate.nox`, `codecs/sniff.nox`, `codecs/registry.nox`, `codecs/*_adapter.nox`, `codecs/gif.nox`) | N/A (No OS FS) | N/A | 54 pure modules pass freestanding type-check |
 | **Linux x64 / arm64** | CI Configured | CI Configured | CI Configured | `NOT VERIFIED` locally (workflow in `.github/workflows/ci.yml`) |
 | **Windows x64** | CI Configured | CI Configured | CI Configured | `NOT VERIFIED` locally (workflow in `.github/workflows/ci.yml`) |
 | **WASM (`wasm32-wasi` / `wasm32-freestanding`)** | Planned (F14) | WASI/VFS only | Mode-dependent | Planned for Phase F14 (`v0.9.8`) |

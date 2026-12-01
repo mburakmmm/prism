@@ -1,0 +1,137 @@
+import nox.bytes
+import nox.http
+import nox.ip
+import nox.safehttp
+import nox.strings
+import nox.url
+from nox.buffer import Buffer
+from codecs.reader import decode_bytes
+from core.errors import ImageIOError
+from core.image import Image
+from core.limits import ResourceLimits
+from core.options import DecodeOptions
+
+__all__: list[str] = ["HttpFetchPolicy", "validate_remote_image_url", "fetch_remote_image_bytes", "fetch_remote_image"]
+
+class HttpFetchPolicy:
+    """SSRF-safe policy for remote image fetching (disabled by default)."""
+
+    enabled: bool
+    allowed_hosts: list[str]
+    timeout_ms: int
+    max_redirects: int
+    limits: ResourceLimits
+
+    def __init__(self, enabled: bool, allowed_hosts: list[str], timeout_ms: int, max_redirects: int, limits: ResourceLimits) -> None:
+        self.enabled = enabled
+        self.allowed_hosts = allowed_hosts
+        self.timeout_ms = timeout_ms
+        self.max_redirects = max_redirects
+        self.limits = limits
+
+    @staticmethod
+    def disabled() -> HttpFetchPolicy:
+        empty_hosts: list[str] = []
+        return HttpFetchPolicy(False, empty_hosts, 10000, 0, ResourceLimits.strict_server())
+
+    @staticmethod
+    def with_allowlist(allowed_hosts: list[str]) -> HttpFetchPolicy:
+        return HttpFetchPolicy(True, allowed_hosts, 10000, 0, ResourceLimits.strict_server())
+
+def _strip_ipv6_brackets(host: str) -> str:
+    n: int = nox.strings.byte_len(host)
+    if n >= 2 and nox.strings.starts_with(host, "[") and nox.strings.ends_with(host, "]"):
+        out: str = ""
+        i: int = 1
+        while i < n - 1:
+            out = out + nox.strings.char_from_byte(nox.strings.byte_at(host, i))
+            i += 1
+        return out
+    return host
+
+def _is_host_allowlisted(host: str, allowlist: list[str]) -> bool:
+    low_host: str = nox.strings.lower(nox.strings.trim(host))
+    i: int = 0
+    while i < len(allowlist):
+        cand: str = nox.strings.lower(nox.strings.trim(allowlist[i]))
+        if cand != "" and low_host == cand:
+            return True
+        i += 1
+    return False
+
+def _join_hosts_csv(allowlist: list[str]) -> str:
+    out: str = ""
+    i: int = 0
+    while i < len(allowlist):
+        cand: str = nox.strings.lower(nox.strings.trim(allowlist[i]))
+        if cand != "":
+            if out == "":
+                out = cand
+            else:
+                out = out + "," + cand
+        i += 1
+    return out
+
+def validate_remote_image_url(url_str: str, policy: HttpFetchPolicy) -> str:
+    """Validate a remote image URL against SSRF, HTTPS-only, and explicit host allowlist rules."""
+    if not policy.enabled:
+        raise ImageIOError("remote HTTP image fetching is disabled by default")
+    trimmed: str = nox.strings.trim(url_str)
+    if trimmed == "":
+        raise ImageIOError("remote image URL cannot be empty")
+    if len(policy.allowed_hosts) == 0:
+        raise ImageIOError("remote HTTP fetch requires an explicit non-empty allowed_hosts list")
+
+    parsed: nox.url.URL = nox.url.URL("", "", "", 0, "", {}, "")
+    try:
+        parsed = nox.url.parse(trimmed)
+    except nox.url.UrlError as err:
+        raise ImageIOError("invalid remote image URL: " + err.message)
+
+    scheme: str = nox.strings.lower(parsed.scheme)
+    if scheme != "https":
+        raise ImageIOError("remote image fetch only permits https:// URLs, got: " + scheme)
+    if parsed.userinfo != "":
+        raise ImageIOError("remote image URL must not contain userinfo credentials")
+
+    host_raw: str = nox.strings.lower(nox.strings.trim(parsed.host))
+    if host_raw == "":
+        raise ImageIOError("remote image URL missing host")
+    host_clean: str = _strip_ipv6_brackets(host_raw)
+
+    if host_clean == "localhost" or nox.strings.ends_with(host_clean, ".localhost") or nox.strings.ends_with(host_clean, ".local") or nox.strings.ends_with(host_clean, ".internal"):
+        raise ImageIOError("SSRF blocked: local/internal hostname '" + host_clean + "' is forbidden")
+
+    if nox.ip.is_valid(host_clean):
+        if not nox.ip.is_global_text(host_clean):
+            raise ImageIOError("SSRF blocked: non-global IP literal '" + host_clean + "' is forbidden")
+
+    if not _is_host_allowlisted(host_raw, policy.allowed_hosts) and not _is_host_allowlisted(host_clean, policy.allowed_hosts):
+        raise ImageIOError("remote host '" + host_clean + "' is not in allowed_hosts")
+
+    return trimmed
+
+def fetch_remote_image_bytes(url_str: str, policy: HttpFetchPolicy) -> Buffer:
+    """Fetch remote image bytes over HTTPS using SSRF-hardened nox.safehttp and input size limits."""
+    safe_url: str = validate_remote_image_url(url_str, policy)
+    hosts_csv: str = _join_hosts_csv(policy.allowed_hosts)
+    req_headers: dict[str, str] = {"Accept": "image/*"}
+    resp: nox.http.HttpResponse = nox.http.HttpResponse(0, "", {})
+    try:
+        resp = nox.safehttp.request("GET", safe_url, "", req_headers, policy.timeout_ms, policy.max_redirects, False, hosts_csv, False)
+    except nox.safehttp.SafeHttpError as err:
+        raise ImageIOError("safehttp blocked remote image fetch: " + err.message)
+    except nox.http.HttpError as err:
+        raise ImageIOError("HTTP error fetching remote image: " + err.message)
+
+    if resp.status < 200 or resp.status >= 300:
+        raise ImageIOError("remote image fetch returned HTTP status " + str(resp.status))
+
+    body_len: int = nox.strings.byte_len(resp.body)
+    policy.limits.validate_input_size(body_len)
+    return nox.bytes.from_str(resp.body)
+
+def fetch_remote_image(url_str: str, policy: HttpFetchPolicy, opt: DecodeOptions) -> Image:
+    """Fetch and decode a remote image under strict SSRF and ResourceLimits policies."""
+    raw: Buffer = fetch_remote_image_bytes(url_str, policy)
+    return decode_bytes(raw, opt)

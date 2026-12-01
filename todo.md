@@ -503,29 +503,29 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 **Hedef:** `prism` komut satırı aracı ve Nyx, Aether, Ember, Aura, Nova, Atlas, Pulse, Glyph için sıfır çekirdek bağımlılıklı ince adaptörler.
 
 #### F13.1 — `prism` CLI (`cli/options.nox`, `cli/commands.nox`, `cli/main.nox`)
-- [ ] Alt komutlar (§18):
-  - [ ] `prism info <input>`
-  - [ ] `prism convert <input> -o <output> [--quality N]`
-  - [ ] `prism resize <input> -o <output> --width W --height H [--fit contain|cover|fill|inside|outside]`
-  - [ ] `prism crop <input> -o <output> --x X --y Y --width W --height H`
-  - [ ] `prism strip-metadata <input> -o <output>`
-  - [ ] `prism batch <input_dir> --format <fmt> --output-dir <out_dir> [--dry-run]`
-  - [ ] `prism codecs --list`
-  - [ ] `prism benchmarks`
-- [ ] `--dry-run`, varsayılan üzerine yazmama (`--overwrite` açık seçim), `--max-pixels`, `--max-memory` bayrakları ve hata mesajlarında EXIF/kişisel veri sızdırmama garantisi.
+- [x] Alt komutlar (§18):
+  - [x] `prism info <input>`
+  - [x] `prism convert <input> -o <output> [--quality N]`
+  - [x] `prism resize <input> -o <output> --width W --height H [--fit contain|cover|fill|inside|outside]`
+  - [x] `prism crop <input> -o <output> --x X --y Y --width W --height H`
+  - [x] `prism strip-metadata <input> -o <output>`
+  - [x] `prism batch <input_dir> --format <fmt> --output-dir <out_dir> [--dry-run]`
+  - [x] `prism codecs --list`
+  - [x] `prism benchmarks`
+- [x] `--dry-run`, varsayılan üzerine yazmama (`--overwrite` açık seçim), `--max-pixels`, `--max-memory` bayrakları ve hata mesajlarında EXIF/kişisel veri sızdırmama garantisi.
 
 #### F13.2 — NOX Ekosistem Adaptörleri (`adapters/nyx.nox`, `adapters/aether.nox`, `adapters/ember.nox`, `adapters/aura.nox`, `adapters/http.nox`)
-- [ ] `adapters/nyx.nox`: Multipart upload doğrulama, magic-byte sniff, decode bütçesi (örn. 5MB girdi / 100MP sınır), otomatik EXIF private metadata temizliği, responsive thumbnail/avatar üretimi, güvenli dosya adı (`safe_join`).
-- [ ] `adapters/aether.nox`: Tipli görüntü işleme istek/yanıt zarfı, format müzakeresi (content negotiation) ve standart medya hata kodları.
-- [ ] `adapters/ember.nox`: Idempotency anahtarlı (`content_hash + spec + codec_version`) batch iş tanımı ve atomik çıktı geçişi.
-- [ ] `adapters/aura.nox`: UI surface piksel buffer köprüsü, DPI/ölçek metadatası ve non-blocking önizleme yardımcıları.
-- [ ] `adapters/http.nox`: Varsayılan olarak kapalı uzaktan görüntü getirme; yalnızca açık host allowlist, `https` zorunluluğu, özel/loopback/link-local IP (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`) engeli ve `max_input_bytes` sınırı ile SSRF-korumalı indirme.
+- [x] `adapters/nyx.nox`: Multipart upload doğrulama, magic-byte sniff, decode bütçesi (örn. 5MB girdi / 100MP sınır), otomatik EXIF private metadata temizliği, responsive thumbnail/avatar üretimi, güvenli dosya adı (`safe_join`).
+- [x] `adapters/aether.nox`: Tipli görüntü işleme istek/yanıt zarfı, format müzakeresi (content negotiation) ve standart medya hata kodları.
+- [x] `adapters/ember.nox`: Idempotency anahtarlı (`content_hash + spec + codec_version`) batch iş tanımı ve atomik çıktı geçişi.
+- [x] `adapters/aura.nox`: UI surface piksel buffer köprüsü, DPI/ölçek metadatası ve non-blocking önizleme yardımcıları.
+- [x] `adapters/http.nox`: Varsayılan olarak kapalı uzaktan görüntü getirme; yalnızca açık host allowlist, `https` zorunluluğu, özel/loopback/link-local IP (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`) engeli ve `max_input_bytes` sınırı ile SSRF-korumalı indirme.
 
 #### Faz F13 (`v0.9.6`) Çıkış Kapısı
-- [ ] `prism` CLI alt komutları gerçek fixture'larla test edildi.
-- [ ] Nyx adaptörü 5MB/100MP güvenlik sınırları ve SSRF/path traversal testlerini geçiyor.
-- [ ] Opsiyonel adaptörler olmadan core bağımsız kullanılabiliyor.
-- [ ] Tüm örnekler (`examples/*.nox`) gerçek `noxc 2.2.38` ile derlenip çalışıyor.
+- [x] `prism` CLI alt komutları gerçek fixture'larla test edildi (`tests/integration/cli_ecosystem_test.nox`).
+- [x] Nyx adaptörü 5MB/100MP güvenlik sınırları ve SSRF/path traversal testlerini geçiyor (`tests/integration/cli_ecosystem_test.nox`).
+- [x] Opsiyonel adaptörler olmadan core bağımsız kullanılabiliyor.
+- [x] Tüm örnekler (`examples/*.nox`) gerçek `noxc 2.2.38` ile derlenip çalışıyor (11/11 örnek doğrulandı).
 
 ---
 
@@ -950,4 +950,26 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   noxc test --backend qbe
   => 15 passed, 0 failed (15 total, including advanced_pro_test-ok)
+  ```
+
+### Faz F13 (`v0.9.6`) Doğrulama Kaydı — 2026-12-01
+
+- **Derleyici & Ortam:** `noxc 2.2.38` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check cli/main.nox
+  noxc check --profile freestanding cli/options.nox
+  noxc check --profile freestanding adapters/aura.nox
+  => 0 type errors
+
+  noxc test
+  => 16 passed, 0 failed (16 total, including cli_ecosystem_test-ok)
+
+  noxc test --backend qbe
+  => 16 passed, 0 failed (16 total, including cli_ecosystem_test-ok)
+
+  for f in examples/*.nox; do noxc run "$f"; done
+  => 11/11 examples compiled and passed
   ```

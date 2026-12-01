@@ -1,0 +1,172 @@
+import nox.path
+import nox.strings
+from nox.buffer import Buffer
+from adapters.file import save_image_confined
+from codecs.reader import decode_bytes, probe_bytes
+from codecs.sniff import ImageFormat, sniff_format
+from core.errors import ImageIOError, UnsupportedFormatError
+from core.image import Image
+from core.limits import ResourceLimits
+from core.metadata import ImageInfo, strip_private_metadata_from_image_meta
+from core.options import DecodeOptions, EncodeOptions
+from transforms.resize import ResizeFit, ResizeOptions, resize_with_options
+
+__all__: list[str] = ["NYX_DEFAULT_MAX_INPUT_BYTES", "NYX_DEFAULT_MAX_PIXELS", "NyxUploadPolicy", "NyxUploadedImage", "sanitize_upload_filename", "validate_and_decode_upload", "generate_responsive_variants", "create_avatar_variant", "save_upload_confined"]
+
+NYX_DEFAULT_MAX_INPUT_BYTES: int = 5242880
+NYX_DEFAULT_MAX_PIXELS: int = 100000000
+
+class NyxUploadPolicy:
+    """Security policy for Nyx multipart/web image uploads (5 MiB / 100 MP defaults)."""
+
+    max_input_bytes: int
+    max_pixels: int
+    allowed_formats: list[ImageFormat]
+    strip_private_metadata: bool
+    autorotate: bool
+
+    def __init__(self, max_input_bytes: int, max_pixels: int, allowed_formats: list[ImageFormat], strip_private_metadata: bool, autorotate: bool) -> None:
+        self.max_input_bytes = max_input_bytes
+        self.max_pixels = max_pixels
+        self.allowed_formats = allowed_formats
+        self.strip_private_metadata = strip_private_metadata
+        self.autorotate = autorotate
+
+    @staticmethod
+    def default() -> NyxUploadPolicy:
+        fmts: list[ImageFormat] = [ImageFormat.PNG, ImageFormat.GIF, ImageFormat.BMP, ImageFormat.PPM, ImageFormat.PGM]
+        return NyxUploadPolicy(NYX_DEFAULT_MAX_INPUT_BYTES, NYX_DEFAULT_MAX_PIXELS, fmts, True, True)
+
+class NyxUploadedImage:
+    """Validated, decoded, and metadata-scrubbed image upload result for Nyx."""
+
+    image: Image
+    source_format: ImageFormat
+    safe_filename: str
+    info: ImageInfo
+
+    def __init__(self, image: Image, source_format: ImageFormat, safe_filename: str, info: ImageInfo) -> None:
+        self.image = image
+        self.source_format = source_format
+        self.safe_filename = safe_filename
+        self.info = info
+
+def _is_safe_filename_byte(b: int) -> bool:
+    is_num: bool = b >= 48 and b <= 57
+    is_up: bool = b >= 65 and b <= 90
+    is_low: bool = b >= 97 and b <= 122
+    return is_num or is_up or is_low or b == 46 or b == 95 or b == 45
+
+def sanitize_upload_filename(raw_name: str, fallback_ext: str) -> str:
+    """Sanitize a user-supplied upload filename, stripping path separators and traversal tokens."""
+    trimmed: str = nox.strings.trim(raw_name)
+    if nox.strings.contains(trimmed, ".."):
+        trimmed = nox.strings.replace(trimmed, "..", "_")
+    slash_parts: list[str] = nox.strings.split(trimmed, "/")
+    base: str = slash_parts[len(slash_parts) - 1]
+    bslash_parts: list[str] = nox.strings.split(base, "\\")
+    base = bslash_parts[len(bslash_parts) - 1]
+
+    n: int = nox.strings.byte_len(base)
+    cleaned: str = ""
+    i: int = 0
+    leading_dots: bool = True
+    while i < n:
+        b: int = nox.strings.byte_at(base, i)
+        if _is_safe_filename_byte(b):
+            if leading_dots and b == 46:
+                i += 1
+                continue
+            leading_dots = False
+            cleaned = cleaned + nox.strings.char_from_byte(b)
+        else:
+            leading_dots = False
+            cleaned = cleaned + "_"
+        i += 1
+
+    if cleaned == "" or cleaned == "." or cleaned == "..":
+        cleaned = "upload"
+    if fallback_ext != "" and not nox.strings.contains(cleaned, "."):
+        cleaned = cleaned + "." + fallback_ext
+    return cleaned
+
+def _is_format_allowed(fmt: ImageFormat, allowed: list[ImageFormat]) -> bool:
+    i: int = 0
+    while i < len(allowed):
+        if allowed[i] == fmt:
+            return True
+        i += 1
+    return False
+
+def _format_default_ext(fmt: ImageFormat) -> str:
+    if fmt == ImageFormat.PNG:
+        return "png"
+    if fmt == ImageFormat.GIF:
+        return "gif"
+    if fmt == ImageFormat.BMP:
+        return "bmp"
+    if fmt == ImageFormat.PPM:
+        return "ppm"
+    if fmt == ImageFormat.PGM:
+        return "pgm"
+    return "bin"
+
+def validate_and_decode_upload(data: Buffer, raw_filename: str, policy: NyxUploadPolicy) -> NyxUploadedImage:
+    """Validate upload byte/pixel budgets, sniff magic bytes, decode, and scrub private EXIF metadata."""
+    lim: ResourceLimits = ResourceLimits.strict_server()
+    lim.max_input_bytes = policy.max_input_bytes
+    lim.max_pixels = policy.max_pixels
+    lim.validate_input_size(data.len())
+
+    detected: ImageFormat = sniff_format(data)
+    if not _is_format_allowed(detected, policy.allowed_formats):
+        raise UnsupportedFormatError("upload format '" + detected.name() + "' is not permitted by NyxUploadPolicy")
+
+    dopt: DecodeOptions = DecodeOptions.default()
+    dopt.limits = lim
+    dopt.autorotate = policy.autorotate
+    dopt.strip_private_metadata = policy.strip_private_metadata
+
+    info: ImageInfo = probe_bytes(data, dopt)
+    decoded: Image = decode_bytes(data, dopt)
+    if policy.strip_private_metadata:
+        decoded.metadata = strip_private_metadata_from_image_meta(decoded.metadata)
+        info.metadata = strip_private_metadata_from_image_meta(info.metadata)
+
+    safe_name: str = sanitize_upload_filename(raw_filename, _format_default_ext(detected))
+    return NyxUploadedImage(decoded, detected, safe_name, info)
+
+def generate_responsive_variants(img: Image, widths: list[int], opt: ResizeOptions) -> list[Image]:
+    """Generate aspect-preserving responsive image variants for the requested target widths."""
+    variants: list[Image] = []
+    src_w: int = img.width()
+    src_h: int = img.height()
+    i: int = 0
+    while i < len(widths):
+        tw: int = widths[i]
+        if tw <= 0:
+            raise ImageIOError("responsive variant width must be positive")
+        th: int = tw * src_h // src_w
+        if th < 1:
+            th = 1
+        vopt: ResizeOptions = ResizeOptions(opt.filter, ResizeFit.CONTAIN, opt.background, opt.alpha_safe, opt.linear_light)
+        variants.append(resize_with_options(img, tw, th, vopt))
+        i += 1
+    return variants
+
+def create_avatar_variant(img: Image, size: int) -> Image:
+    """Create a square COVER-cropped avatar image of dimensions size x size."""
+    if size <= 0:
+        raise ImageIOError("avatar size must be positive")
+    ropt: ResizeOptions = ResizeOptions.high_quality()
+    ropt.fit = ResizeFit.COVER
+    return resize_with_options(img, size, size, ropt)
+
+def save_upload_confined(img: Image, root_dir: str, rel_filename: str, opt: EncodeOptions) -> str:
+    """Sanitize filename, enforce path confinement under root_dir via safe_join, and save atomically."""
+    if nox.strings.contains(rel_filename, "..") or nox.strings.starts_with(rel_filename, "/"):
+        raise ImageIOError("path traversal blocked in Nyx upload save: " + rel_filename)
+    safe_name: str = sanitize_upload_filename(rel_filename, "png")
+    full_path: str = nox.path.safe_join(root_dir, safe_name)
+    save_image_confined(img, root_dir, safe_name, opt)
+    return full_path

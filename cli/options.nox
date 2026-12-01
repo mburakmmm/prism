@@ -1,0 +1,236 @@
+import nox.strings
+from core.errors import InvalidImageError
+from core.limits import ResourceLimits, checked_mul
+from transforms.resize import ResizeFit
+
+__all__: list[str] = ["CliCommand", "CliArgs", "parse_cli_args", "build_cli_limits", "cli_help_text"]
+
+enum CliCommand:
+    HELP
+    VERSION
+    INFO
+    CONVERT
+    RESIZE
+    CROP
+    STRIP_METADATA
+    BATCH
+    CODECS
+    BENCHMARKS
+
+    def name(self) -> str:
+        if self == CliCommand.HELP:
+            return "help"
+        if self == CliCommand.VERSION:
+            return "version"
+        if self == CliCommand.INFO:
+            return "info"
+        if self == CliCommand.CONVERT:
+            return "convert"
+        if self == CliCommand.RESIZE:
+            return "resize"
+        if self == CliCommand.CROP:
+            return "crop"
+        if self == CliCommand.STRIP_METADATA:
+            return "strip-metadata"
+        if self == CliCommand.BATCH:
+            return "batch"
+        if self == CliCommand.CODECS:
+            return "codecs"
+        return "benchmarks"
+
+class CliArgs:
+    """Typed parsed arguments for the prism CLI."""
+
+    command: CliCommand
+    input_path: str
+    output_path: str
+    output_dir: str
+    format_name: str
+    width: int
+    height: int
+    crop_x: int
+    crop_y: int
+    fit_mode: ResizeFit
+    quality: int
+    dry_run: bool
+    overwrite: bool
+    max_pixels: int
+    max_memory_mb: int
+    list_codecs: bool
+
+    def __init__(self, command: CliCommand) -> None:
+        self.command = command
+        self.input_path = ""
+        self.output_path = ""
+        self.output_dir = ""
+        self.format_name = ""
+        self.width = 0
+        self.height = 0
+        self.crop_x = 0
+        self.crop_y = 0
+        self.fit_mode = ResizeFit.CONTAIN
+        self.quality = 90
+        self.dry_run = False
+        self.overwrite = False
+        self.max_pixels = 0
+        self.max_memory_mb = 0
+        self.list_codecs = False
+
+def _parse_int_flag(flag_name: str, raw_val: str) -> int:
+    try:
+        return int(nox.strings.trim(raw_val))
+    except:
+        raise InvalidImageError("invalid integer for " + flag_name + ": " + raw_val)
+
+def _parse_fit_flag(raw_val: str) -> ResizeFit:
+    norm: str = nox.strings.lower(nox.strings.trim(raw_val))
+    if norm == "contain":
+        return ResizeFit.CONTAIN
+    if norm == "cover":
+        return ResizeFit.COVER
+    if norm == "fill":
+        return ResizeFit.FILL
+    if norm == "inside":
+        return ResizeFit.INSIDE
+    if norm == "outside":
+        return ResizeFit.OUTSIDE
+    raise InvalidImageError("unsupported --fit mode: " + raw_val)
+
+def _require_next_value(argv: list[str], idx: int, flag_name: str) -> str:
+    if idx + 1 >= len(argv):
+        raise InvalidImageError("missing value after flag " + flag_name)
+    return argv[idx + 1]
+
+def cli_help_text() -> str:
+    """Return usage help text for the prism CLI."""
+    return "Prism CLI — Pure-Nox Image Processing\nUsage:\n  prism info <input>\n  prism convert <input> -o <output> [--quality N] [--overwrite]\n  prism resize <input> -o <output> --width W --height H [--fit contain|cover|fill|inside|outside]\n  prism crop <input> -o <output> --x X --y Y --width W --height H\n  prism strip-metadata <input> -o <output>\n  prism batch <input_dir> --format <fmt> --output-dir <out_dir> [--dry-run] [--overwrite]\n  prism codecs --list\n  prism benchmarks\nFlags:\n  --dry-run            Validate and plan without writing output files\n  --overwrite          Allow overwriting existing output files\n  --max-pixels N       Override maximum pixel count budget\n  --max-memory MB      Override maximum decoded memory budget in MiB\n  -h, --help           Show help\n  -V, --version        Show version"
+
+def parse_cli_args(argv: list[str]) -> CliArgs:
+    """Parse prism CLI arguments (excluding argv[0] program name) into typed CliArgs."""
+    if len(argv) == 0:
+        return CliArgs(CliCommand.HELP)
+
+    first: str = nox.strings.trim(argv[0])
+    if first == "" or first == "-h" or first == "--help" or first == "help":
+        return CliArgs(CliCommand.HELP)
+    if first == "-V" or first == "--version" or first == "version":
+        return CliArgs(CliCommand.VERSION)
+
+    cmd: CliCommand = CliCommand.HELP
+    if first == "info":
+        cmd = CliCommand.INFO
+    elif first == "convert":
+        cmd = CliCommand.CONVERT
+    elif first == "resize":
+        cmd = CliCommand.RESIZE
+    elif first == "crop":
+        cmd = CliCommand.CROP
+    elif first == "strip-metadata":
+        cmd = CliCommand.STRIP_METADATA
+    elif first == "batch":
+        cmd = CliCommand.BATCH
+    elif first == "codecs":
+        cmd = CliCommand.CODECS
+    elif first == "benchmarks":
+        cmd = CliCommand.BENCHMARKS
+    else:
+        raise InvalidImageError("unknown prism subcommand: " + first)
+
+    parsed: CliArgs = CliArgs(cmd)
+    positionals: list[str] = []
+    i: int = 1
+    while i < len(argv):
+        tok: str = argv[i]
+        if tok == "-h" or tok == "--help":
+            parsed.command = CliCommand.HELP
+            return parsed
+        elif tok == "-V" or tok == "--version":
+            parsed.command = CliCommand.VERSION
+            return parsed
+        elif tok == "-o" or tok == "--output":
+            parsed.output_path = _require_next_value(argv, i, tok)
+            i += 2
+        elif tok == "--output-dir":
+            parsed.output_dir = _require_next_value(argv, i, tok)
+            i += 2
+        elif tok == "--format":
+            parsed.format_name = _require_next_value(argv, i, tok)
+            i += 2
+        elif tok == "--width":
+            parsed.width = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            i += 2
+        elif tok == "--height":
+            parsed.height = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            i += 2
+        elif tok == "--x":
+            parsed.crop_x = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            i += 2
+        elif tok == "--y":
+            parsed.crop_y = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            i += 2
+        elif tok == "--fit":
+            parsed.fit_mode = _parse_fit_flag(_require_next_value(argv, i, tok))
+            i += 2
+        elif tok == "--quality":
+            q: int = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            if q < 1 or q > 100:
+                raise InvalidImageError("--quality must be between 1 and 100")
+            parsed.quality = q
+            i += 2
+        elif tok == "--dry-run":
+            parsed.dry_run = True
+            i += 1
+        elif tok == "--overwrite":
+            parsed.overwrite = True
+            i += 1
+        elif tok == "--list":
+            parsed.list_codecs = True
+            i += 1
+        elif tok == "--max-pixels":
+            mp: int = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            if mp <= 0:
+                raise InvalidImageError("--max-pixels must be positive")
+            parsed.max_pixels = mp
+            i += 2
+        elif tok == "--max-memory":
+            mm: int = _parse_int_flag(tok, _require_next_value(argv, i, tok))
+            if mm <= 0:
+                raise InvalidImageError("--max-memory must be positive")
+            parsed.max_memory_mb = mm
+            i += 2
+        elif nox.strings.starts_with(tok, "-"):
+            raise InvalidImageError("unknown flag: " + tok)
+        else:
+            positionals.append(tok)
+            i += 1
+
+    if len(positionals) > 0:
+        parsed.input_path = positionals[0]
+    if len(positionals) > 1:
+        raise InvalidImageError("unexpected extra positional argument: " + positionals[1])
+
+    if cmd == CliCommand.INFO or cmd == CliCommand.CONVERT or cmd == CliCommand.RESIZE or cmd == CliCommand.CROP or cmd == CliCommand.STRIP_METADATA:
+        if parsed.input_path == "":
+            raise InvalidImageError(cmd.name() + " requires an <input> path")
+    if cmd == CliCommand.CONVERT or cmd == CliCommand.RESIZE or cmd == CliCommand.CROP or cmd == CliCommand.STRIP_METADATA:
+        if parsed.output_path == "":
+            raise InvalidImageError(cmd.name() + " requires -o <output>")
+    if cmd == CliCommand.RESIZE:
+        if parsed.width <= 0 or parsed.height <= 0:
+            raise InvalidImageError("resize requires positive --width and --height")
+    if cmd == CliCommand.CROP:
+        if parsed.width <= 0 or parsed.height <= 0 or parsed.crop_x < 0 or parsed.crop_y < 0:
+            raise InvalidImageError("crop requires non-negative --x/--y and positive --width/--height")
+    if cmd == CliCommand.BATCH:
+        if parsed.input_path == "" or parsed.format_name == "" or parsed.output_dir == "":
+            raise InvalidImageError("batch requires <input_dir>, --format <fmt>, and --output-dir <dir>")
+    return parsed
+
+def build_cli_limits(args: CliArgs) -> ResourceLimits:
+    """Build ResourceLimits from CLI --max-pixels and --max-memory overrides."""
+    lim: ResourceLimits = ResourceLimits.default()
+    if args.max_pixels > 0:
+        lim.max_pixels = args.max_pixels
+    if args.max_memory_mb > 0:
+        lim.max_decoded_bytes = checked_mul(args.max_memory_mb, 1048576)
+    return lim

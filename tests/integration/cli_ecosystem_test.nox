@@ -1,0 +1,212 @@
+import nox.fs
+import nox.strings
+import nox.test
+from nox.buffer import Buffer
+from prism import AetherImageRequest, AetherImageResponse, AetherMediaErrorCode, AuraSurfaceBuffer, CliResult, DecodeOptions, EmberImageJob, EmberJobResult, EncodeOptions, HttpFetchPolicy, Image, ImageFormat, ImageInfo, ImageMetadata, NYX_DEFAULT_MAX_INPUT_BYTES, NYX_DEFAULT_MAX_PIXELS, NyxUploadPolicy, NyxUploadedImage, Pixel, ResizeOptions, ResourceLimits, aura_surface_to_image, build_aura_preview, compute_ember_idempotency_key, create_avatar_variant, encode_png, execute_ember_job, generate_responsive_variants, handle_aether_image_request, image_to_aura_surface, negotiate_output_format, new_image, open_image, probe_file, run_cli, sanitize_upload_filename, save_image, save_upload_confined, validate_and_decode_upload, validate_remote_image_url
+
+def _reset_dir(dir_path: str) -> None:
+    if nox.fs.exists(dir_path):
+        nox.fs.remove_dir_all(dir_path)
+    nox.fs.create_dir_all(dir_path)
+
+def test_cli_subcommands_and_guards() -> None:
+    base_dir: str = "/tmp/prism_f13_cli_test"
+    _reset_dir(base_dir)
+    in_png: str = base_dir + "/input.png"
+    out_ppm: str = base_dir + "/converted.ppm"
+    out_rsz: str = base_dir + "/resized.png"
+    out_crp: str = base_dir + "/cropped.png"
+    out_strp: str = base_dir + "/stripped.png"
+    batch_in: str = base_dir + "/batch_in"
+    batch_out: str = base_dir + "/batch_out"
+    nox.fs.create_dir_all(batch_in)
+
+    src: Image = new_image(16, 12, Pixel.rgba(120, 180, 240, 255))
+    src.metadata = ImageMetadata(1, False, 0, False, "secret-camera-serial-999")
+    eopt: EncodeOptions = EncodeOptions.overwrite_atomic()
+    eopt.strip_private_metadata = False
+    save_image(src, in_png, eopt)
+    save_image(src, batch_in + "/a.png", eopt)
+    save_image(src, batch_in + "/b.ppm", eopt)
+
+    r_help: CliResult = run_cli(["--help"])
+    nox.test.assert_eq_int(r_help.exit_code, 0, "cli help exit 0")
+    nox.test.assert_true(nox.strings.contains(r_help.stdout, "Prism CLI"), "cli help text")
+
+    r_ver: CliResult = run_cli(["--version"])
+    nox.test.assert_eq_int(r_ver.exit_code, 0, "cli version exit 0")
+    nox.test.assert_true(nox.strings.contains(r_ver.stdout, "0.9.6"), "cli version 0.9.6")
+
+    r_info: CliResult = run_cli(["info", in_png])
+    nox.test.assert_eq_int(r_info.exit_code, 0, "cli info exit 0")
+    nox.test.assert_true(nox.strings.contains(r_info.stdout, "width=16 height=12"), "cli info dims")
+
+    r_conv: CliResult = run_cli(["convert", in_png, "-o", out_ppm])
+    nox.test.assert_eq_int(r_conv.exit_code, 0, "cli convert exit 0")
+    nox.test.assert_true(nox.fs.exists(out_ppm), "converted.ppm created")
+
+    # Default overwrite protection must reject overwriting out_ppm without --overwrite
+    r_no_ow: CliResult = run_cli(["convert", in_png, "-o", out_ppm])
+    nox.test.assert_eq_int(r_no_ow.exit_code, 1, "cli refuses overwrite by default")
+    nox.test.assert_true(not nox.strings.contains(r_no_ow.stderr, "secret-camera-serial-999"), "error never leaks EXIF/comment")
+
+    # Explicit --overwrite succeeds
+    r_ow: CliResult = run_cli(["convert", in_png, "-o", out_ppm, "--overwrite"])
+    nox.test.assert_eq_int(r_ow.exit_code, 0, "cli --overwrite succeeds")
+
+    # Resize
+    r_rsz: CliResult = run_cli(["resize", in_png, "-o", out_rsz, "--width", "8", "--height", "8", "--fit", "contain"])
+    nox.test.assert_eq_int(r_rsz.exit_code, 0, "cli resize exit 0")
+    rsz_info: ImageInfo = probe_file(out_rsz, DecodeOptions.default())
+    nox.test.assert_eq_int(rsz_info.width, 8, "resized width 8")
+    nox.test.assert_eq_int(rsz_info.height, 8, "resized height 8 (CONTAIN canvas)")
+
+    # Crop
+    r_crp: CliResult = run_cli(["crop", in_png, "-o", out_crp, "--x", "2", "--y", "2", "--width", "6", "--height", "4"])
+    nox.test.assert_eq_int(r_crp.exit_code, 0, "cli crop exit 0")
+    crp_info: ImageInfo = probe_file(out_crp, DecodeOptions.default())
+    nox.test.assert_eq_int(crp_info.width, 6, "cropped width 6")
+    nox.test.assert_eq_int(crp_info.height, 4, "cropped height 4")
+
+    # Strip metadata
+    r_strp: CliResult = run_cli(["strip-metadata", in_png, "-o", out_strp])
+    nox.test.assert_eq_int(r_strp.exit_code, 0, "cli strip-metadata exit 0")
+    strp_img: Image = open_image(out_strp, DecodeOptions.default())
+    nox.test.assert_true(strp_img.metadata.exif_stripped, "metadata stripped")
+
+    # Batch dry-run then real run
+    r_bdry: CliResult = run_cli(["batch", batch_in, "--format", "bmp", "--output-dir", batch_out, "--dry-run"])
+    nox.test.assert_eq_int(r_bdry.exit_code, 0, "cli batch dry-run exit 0")
+    nox.test.assert_true(not nox.fs.exists(batch_out), "batch dry-run creates no dir")
+
+    r_breal: CliResult = run_cli(["batch", batch_in, "--format", "bmp", "--output-dir", batch_out])
+    nox.test.assert_eq_int(r_breal.exit_code, 0, "cli batch real exit 0")
+    nox.test.assert_true(nox.fs.exists(batch_out + "/a.bmp"), "batch wrote a.bmp")
+    nox.test.assert_true(nox.fs.exists(batch_out + "/b.bmp"), "batch wrote b.bmp")
+
+    # Codecs --list & benchmarks
+    r_cod: CliResult = run_cli(["codecs", "--list"])
+    nox.test.assert_eq_int(r_cod.exit_code, 0, "cli codecs exit 0")
+    nox.test.assert_true(nox.strings.contains(r_cod.stdout, "PNG"), "codecs lists PNG")
+
+    r_ben: CliResult = run_cli(["benchmarks"])
+    nox.test.assert_eq_int(r_ben.exit_code, 0, "cli benchmarks exit 0")
+    nox.test.assert_true(nox.strings.contains(r_ben.stdout, "png_encode:"), "benchmarks prints timings")
+
+    # --max-pixels budget enforcement
+    r_lim: CliResult = run_cli(["info", in_png, "--max-pixels", "10"])
+    nox.test.assert_eq_int(r_lim.exit_code, 1, "cli --max-pixels rejects 16x12")
+
+    nox.fs.remove_dir_all(base_dir)
+
+def test_nyx_aether_ember_aura_adapters() -> None:
+    nox.test.assert_eq_int(NYX_DEFAULT_MAX_INPUT_BYTES, 5242880, "Nyx 5 MiB default")
+    nox.test.assert_eq_int(NYX_DEFAULT_MAX_PIXELS, 100000000, "Nyx 100 MP default")
+
+    # Filename sanitization
+    clean_fn: str = sanitize_upload_filename("../../evil/my photo$.png", "png")
+    nox.test.assert_eq_str(clean_fn, "my_photo_.png", "sanitize_upload_filename")
+
+    # Magic-byte sniff ignores fake .jpg extension on PNG bytes
+    src: Image = new_image(16, 8, Pixel.rgba(10, 200, 100, 255))
+    png_buf: Buffer = encode_png(src, EncodeOptions.default())
+    pol: NyxUploadPolicy = NyxUploadPolicy.default()
+    up: NyxUploadedImage = validate_and_decode_upload(png_buf, "fake.jpg", pol)
+    nox.test.assert_true(up.source_format == ImageFormat.PNG, "nyx sniffs PNG despite .jpg name")
+    nox.test.assert_true(up.image.metadata.exif_stripped, "nyx strips private metadata")
+
+    # 5MB budget check via policy
+    tight_pol: NyxUploadPolicy = NyxUploadPolicy.default()
+    tight_pol.max_input_bytes = 10
+    blocked_size: bool = False
+    try:
+        bad_up: NyxUploadedImage = validate_and_decode_upload(png_buf, "a.png", tight_pol)
+    except:
+        blocked_size = True
+    nox.test.assert_true(blocked_size, "nyx enforces max_input_bytes")
+
+    # Responsive variants + avatar + confined save
+    vars: list[Image] = generate_responsive_variants(up.image, [8, 4], ResizeOptions.default())
+    av: Image = create_avatar_variant(up.image, 8)
+    nox.test.assert_eq_int(av.width(), 8, "avatar width 8")
+    nox.test.assert_eq_int(av.height(), 8, "avatar height 8")
+    nox.test.assert_eq_int(len(vars), 2, "2 responsive variants")
+
+    nyx_dir: str = "/tmp/prism_f13_nyx_test"
+    _reset_dir(nyx_dir)
+    saved_p: str = save_upload_confined(av, nyx_dir, "avatar.png", EncodeOptions.overwrite_atomic())
+    nox.test.assert_true(nox.fs.exists(saved_p), "nyx confined save wrote file")
+    trav_blocked: bool = False
+    try:
+        bad_p: str = save_upload_confined(av, nyx_dir, "../escape.png", EncodeOptions.overwrite_atomic())
+    except:
+        trav_blocked = True
+    nox.test.assert_true(trav_blocked, "nyx blocks path traversal")
+
+    # Aether content negotiation & error codes
+    nox.test.assert_true(negotiate_output_format("image/gif, image/png") == ImageFormat.PNG, "aether prefers PNG")
+    nox.test.assert_true(negotiate_output_format("image/bmp") == ImageFormat.BMP, "aether accepts BMP")
+    areq: AetherImageRequest = AetherImageRequest(png_buf, "image/png", 8, 8, 90)
+    aresp: AetherImageResponse = handle_aether_image_request(areq, ResourceLimits.default())
+    nox.test.assert_true(aresp.ok and aresp.status_code == 200, "aether 200 OK")
+    nox.test.assert_eq_str(aresp.content_type, "image/png", "aether content_type")
+
+    bad_req: AetherImageRequest = AetherImageRequest(Buffer(4), "image/png", 0, 0, 90)
+    bad_resp: AetherImageResponse = handle_aether_image_request(bad_req, ResourceLimits.default())
+    nox.test.assert_true(not bad_resp.ok and bad_resp.error_code == AetherMediaErrorCode.UNPROCESSABLE_ENTITY, "aether maps corrupt payload to 422")
+
+    bad_accept_req: AetherImageRequest = AetherImageRequest(png_buf, "image/avif", 0, 0, 90)
+    bad_accept_resp: AetherImageResponse = handle_aether_image_request(bad_accept_req, ResourceLimits.default())
+    nox.test.assert_true(not bad_accept_resp.ok and bad_accept_resp.error_code == AetherMediaErrorCode.UNSUPPORTED_MEDIA_TYPE, "aether maps unsupported Accept to 415")
+
+    # Ember idempotency & confined job
+    k1: str = compute_ember_idempotency_key(png_buf, "thumb:8x8", "0.9.6")
+    k2: str = compute_ember_idempotency_key(png_buf, "thumb:8x8", "0.9.6")
+    nox.test.assert_eq_str(k1, k2, "ember idempotency key deterministic")
+    save_image(src, nyx_dir + "/in.png", EncodeOptions.overwrite_atomic())
+    ejob: EmberImageJob = EmberImageJob("j1", nyx_dir, "in.png", "out.bmp", "bmp", 8, 8, "thumb")
+    eres: EmberJobResult = execute_ember_job(ejob, ResourceLimits.default(), True)
+    nox.test.assert_true(eres.ok and nox.fs.exists(eres.output_path), "ember job succeeded")
+
+    # Aura UI surface round-trip & HiDPI preview
+    surf: AuraSurfaceBuffer = image_to_aura_surface(src, 2.0, 144)
+    nox.test.assert_eq_int(surf.stride, 64, "aura stride 16*4=64")
+    back_img: Image = aura_surface_to_image(surf, ResourceLimits.default())
+    nox.test.assert_true(back_img.pixel_equals(src), "aura surface round-trip bit-exact")
+    prev: AuraSurfaceBuffer = build_aura_preview(src, 4, 4, 2.0, 144)
+    nox.test.assert_eq_int(prev.width, 8, "aura HiDPI preview physical width 8")
+
+    nox.fs.remove_dir_all(nyx_dir)
+
+def test_http_ssrf_policy() -> None:
+    # Disabled by default
+    dis: HttpFetchPolicy = HttpFetchPolicy.disabled()
+    blocked_dis: bool = False
+    try:
+        u0: str = validate_remote_image_url("https://cdn.example.com/a.png", dis)
+    except:
+        blocked_dis = True
+    nox.test.assert_true(blocked_dis, "http disabled by default")
+
+    pol: HttpFetchPolicy = HttpFetchPolicy.with_allowlist(["cdn.example.com", "127.0.0.1", "localhost", "::1", "169.254.169.254", "10.0.0.1"])
+
+    # Valid allowlisted https URL passes
+    ok_u: str = validate_remote_image_url("https://cdn.example.com/img.png", pol)
+    nox.test.assert_eq_str(ok_u, "https://cdn.example.com/img.png", "allowlisted https passes")
+
+    # Non-HTTPS, unlisted host, localhost, loopback, private IP, link-local metadata, IPv6 loopback all blocked
+    bad_urls: list[str] = ["http://cdn.example.com/img.png", "file:///etc/passwd", "https://evil.example.com/img.png", "https://localhost/img.png", "https://127.0.0.1/img.png", "https://10.0.0.1/img.png", "https://169.254.169.254/latest/meta-data/", "https://[::1]/img.png"]
+    i: int = 0
+    while i < len(bad_urls):
+        blocked: bool = False
+        try:
+            res_u: str = validate_remote_image_url(bad_urls[i], pol)
+        except:
+            blocked = True
+        nox.test.assert_true(blocked, "SSRF/policy blocked: " + bad_urls[i])
+        i += 1
+
+test_cli_subcommands_and_guards()
+test_nyx_aether_ember_aura_adapters()
+test_http_ssrf_policy()
+print("cli_ecosystem_test-ok")

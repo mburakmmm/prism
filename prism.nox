@@ -1,8 +1,15 @@
+from adapters.aether import AetherImageRequest, AetherImageResponse, AetherMediaErrorCode, format_to_mime, handle_aether_image_request, negotiate_output_format
+from adapters.aura import AuraSurfaceBuffer, aura_surface_to_image, build_aura_preview, image_to_aura_surface
+from adapters.ember import EmberImageJob, EmberJobResult, compute_ember_idempotency_key, execute_ember_job
 from adapters.file import open_image, open_image_confined, probe_file, save_image, save_image_as, save_image_confined
+from adapters.http import HttpFetchPolicy, fetch_remote_image, fetch_remote_image_bytes, validate_remote_image_url
 from adapters.memory import decode, encode, probe
+from adapters.nyx import NYX_DEFAULT_MAX_INPUT_BYTES, NYX_DEFAULT_MAX_PIXELS, NyxUploadPolicy, NyxUploadedImage, create_avatar_variant, generate_responsive_variants, sanitize_upload_filename, save_upload_confined, validate_and_decode_upload
 from animation.frame import Animation, DEFAULT_NORMALIZED_DELAY_MS, DisposalMethod, Frame, FrameBlend, MIN_FRAME_DELAY_MS, disposal_from_code, normalize_frame_delay_ms
 from animation.gif import render_gif_frames
 from animation.timeline import Timeline, render_animation_frames
+from cli.commands import CliResult, run_cli, run_cli_args
+from cli.options import CliArgs, CliCommand, build_cli_limits, cli_help_text, parse_cli_args
 from codecs.bmp import decode_bmp, encode_bmp, open_bmp, probe_bmp, save_bmp
 from codecs.deflate import adler32_bytes, crc32_bytes, crc32_span, zlib_compress, zlib_decompress
 from codecs.gif import decode_gif, decode_gif_animation, encode_gif, encode_gif_animation, gif_lzw_compress, gif_lzw_decompress, probe_gif
@@ -60,7 +67,7 @@ from transforms.resample import ResampleFilter, bicubic_weight, is_finite_float,
 from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_image, resize_with_options, thumbnail
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 
-PRISM_VERSION: str = "0.9.4"
+PRISM_VERSION: str = "0.9.6"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

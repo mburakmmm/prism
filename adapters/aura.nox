@@ -1,0 +1,109 @@
+import nox.mathx
+from nox.buffer import Buffer
+from core.errors import DimensionError, InvalidImageError
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits, checked_mul
+from core.pixel import AlphaMode, ColorSpace, Pixel, PixelFormat
+from transforms.resize import ResizeFit, ResizeOptions, resize_with_options
+
+__all__: list[str] = ["AuraSurfaceBuffer", "image_to_aura_surface", "aura_surface_to_image", "build_aura_preview"]
+
+
+class AuraSurfaceBuffer:
+    """Interleaved RGBA8 UI surface buffer with HiDPI scale and DPI metadata for Aura."""
+
+    width: int
+    height: int
+    stride: int
+    scale_factor: float
+    dpi: int
+    rgba_bytes: Buffer
+
+    def __init__(self, width: int, height: int, stride: int, scale_factor: float, dpi: int, rgba_bytes: Buffer) -> None:
+        self.width = width
+        self.height = height
+        self.stride = stride
+        self.scale_factor = scale_factor
+        self.dpi = dpi
+        self.rgba_bytes = rgba_bytes
+
+    def logical_width(self) -> float:
+        return float(self.width) / self.scale_factor
+
+    def logical_height(self) -> float:
+        return float(self.height) / self.scale_factor
+
+
+def image_to_aura_surface(img: Image, scale_factor: float, dpi: int) -> AuraSurfaceBuffer:
+    """Convert an Image into a tightly packed RGBA8 AuraSurfaceBuffer with scale/DPI metadata."""
+    if scale_factor <= 0.0:
+        raise InvalidImageError("Aura surface scale_factor must be positive")
+    if dpi <= 0:
+        raise InvalidImageError("Aura surface dpi must be positive")
+    w: int = img.width()
+    h: int = img.height()
+    stride: int = checked_mul(w, 4)
+    total: int = checked_mul(h, stride)
+    out: Buffer = Buffer(total)
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            px: Pixel = img.get_pixel(x, y)
+            off: int = y * stride + x * 4
+            out.set(off, u8(px.r))
+            out.set(off + 1, u8(px.g))
+            out.set(off + 2, u8(px.b))
+            out.set(off + 3, u8(px.a))
+            x += 1
+        y += 1
+    return AuraSurfaceBuffer(w, h, stride, scale_factor, dpi, out)
+
+
+def aura_surface_to_image(surface: AuraSurfaceBuffer, lim: ResourceLimits) -> Image:
+    """Convert an AuraSurfaceBuffer back into an immutable RGBA8 Image."""
+    if surface.width <= 0 or surface.height <= 0:
+        raise DimensionError("AuraSurfaceBuffer dimensions must be positive")
+    lim.validate_dimensions(surface.width, surface.height, 4)
+    min_stride: int = checked_mul(surface.width, 4)
+    if surface.stride < min_stride:
+        raise InvalidImageError("AuraSurfaceBuffer stride is smaller than width * 4")
+    needed: int = checked_mul(surface.height, surface.stride)
+    if surface.rgba_bytes.len() < needed:
+        raise InvalidImageError("AuraSurfaceBuffer byte buffer is truncated")
+
+    mut: MutableImage = MutableImage.create(surface.width, surface.height, PixelFormat.RGBA8, Pixel.transparent(), lim)
+    y: int = 0
+    while y < surface.height:
+        x: int = 0
+        while x < surface.width:
+            off: int = y * surface.stride + x * 4
+            r: int = int(surface.rgba_bytes.get(off))
+            g: int = int(surface.rgba_bytes.get(off + 1))
+            b: int = int(surface.rgba_bytes.get(off + 2))
+            a: int = int(surface.rgba_bytes.get(off + 3))
+            mut.set_pixel(x, y, Pixel.rgba(r, g, b, a))
+            x += 1
+        y += 1
+    res: Image = mut.to_image()
+    res.color_space = ColorSpace.SRGB
+    res.alpha_mode = AlphaMode.STRAIGHT
+    return res
+
+
+def build_aura_preview(img: Image, max_logical_w: int, max_logical_h: int, scale_factor: float, dpi: int) -> AuraSurfaceBuffer:
+    """Scale an image to fit logical UI bounds at the target HiDPI scale_factor and return an AuraSurfaceBuffer."""
+    if max_logical_w <= 0 or max_logical_h <= 0:
+        raise DimensionError("Aura preview logical dimensions must be positive")
+    if scale_factor <= 0.0:
+        raise InvalidImageError("Aura preview scale_factor must be positive")
+    phys_w: int = int(nox.mathx.floor(float(max_logical_w) * scale_factor + 0.5))
+    phys_h: int = int(nox.mathx.floor(float(max_logical_h) * scale_factor + 0.5))
+    if phys_w < 1:
+        phys_w = 1
+    if phys_h < 1:
+        phys_h = 1
+    ropt: ResizeOptions = ResizeOptions.default()
+    ropt.fit = ResizeFit.INSIDE
+    scaled: Image = resize_with_options(img, phys_w, phys_h, ropt)
+    return image_to_aura_surface(scaled, scale_factor, dpi)

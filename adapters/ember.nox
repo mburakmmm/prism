@@ -1,0 +1,82 @@
+import nox.bytes
+import nox.path
+from nox.buffer import Buffer
+from adapters.file import open_image, save_image_as
+from codecs.deflate import crc32_bytes
+from core.errors import PrismError
+from core.image import Image
+from core.limits import ResourceLimits
+from core.options import DecodeOptions, EncodeOptions
+from transforms.resize import ResizeFit, ResizeOptions, resize_with_options
+
+__all__: list[str] = ["EmberImageJob", "EmberJobResult", "compute_ember_idempotency_key", "execute_ember_job"]
+
+class EmberImageJob:
+    """Idempotent batch job specification for Ember workers."""
+
+    job_id: str
+    root_dir: str
+    input_rel: str
+    output_rel: str
+    output_format: str
+    target_width: int
+    target_height: int
+    spec_tag: str
+
+    def __init__(self, job_id: str, root_dir: str, input_rel: str, output_rel: str, output_format: str, target_width: int, target_height: int, spec_tag: str) -> None:
+        self.job_id = job_id
+        self.root_dir = root_dir
+        self.input_rel = input_rel
+        self.output_rel = output_rel
+        self.output_format = output_format
+        self.target_width = target_width
+        self.target_height = target_height
+        self.spec_tag = spec_tag
+
+class EmberJobResult:
+    """Result envelope of an executed EmberImageJob."""
+
+    job_id: str
+    ok: bool
+    idempotency_key: str
+    output_path: str
+    error_message: str
+
+    def __init__(self, job_id: str, ok: bool, idempotency_key: str, output_path: str, error_message: str) -> None:
+        self.job_id = job_id
+        self.ok = ok
+        self.idempotency_key = idempotency_key
+        self.output_path = output_path
+        self.error_message = error_message
+
+def compute_ember_idempotency_key(content_bytes: Buffer, spec: str, codec_version: str) -> str:
+    """Compute a deterministic idempotency key from content CRC32, job spec, and codec version."""
+    content_crc: int = crc32_bytes(content_bytes)
+    spec_buf: Buffer = nox.bytes.from_str(spec + "|" + codec_version)
+    spec_crc: int = crc32_bytes(spec_buf)
+    return str(content_crc) + ":" + str(spec_crc) + ":" + codec_version
+
+def execute_ember_job(job: EmberImageJob, lim: ResourceLimits, overwrite: bool) -> EmberJobResult:
+    """Execute an EmberImageJob with confined paths and atomic output commit."""
+    try:
+        in_path: str = nox.path.safe_join(job.root_dir, job.input_rel)
+        out_path: str = nox.path.safe_join(job.root_dir, job.output_rel)
+        dopt: DecodeOptions = DecodeOptions.default()
+        dopt.limits = lim
+        img: Image = open_image(in_path, dopt)
+        if job.target_width > 0 and job.target_height > 0:
+            ropt: ResizeOptions = ResizeOptions.default()
+            ropt.fit = ResizeFit.CONTAIN
+            img = resize_with_options(img, job.target_width, job.target_height, ropt)
+
+        eopt: EncodeOptions = EncodeOptions.default()
+        eopt.limits = lim
+        eopt.overwrite = overwrite
+        eopt.atomic_write = True
+        save_image_as(img, out_path, job.output_format, eopt)
+        idem: str = compute_ember_idempotency_key(img.raw_bytes(), job.spec_tag + ":" + job.output_format, "0.9.6")
+        return EmberJobResult(job.job_id, True, idem, out_path, "")
+    except PrismError as err:
+        return EmberJobResult(job.job_id, False, "", "", err.message)
+    except nox.path.PathError as err:
+        return EmberJobResult(job.job_id, False, "", "", "path confinement error: " + err.message)

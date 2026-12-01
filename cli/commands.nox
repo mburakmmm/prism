@@ -1,0 +1,206 @@
+import nox.fs
+import nox.path
+import nox.strings
+import nox.time
+from nox.buffer import Buffer
+from adapters.file import open_image, probe_file, save_image, save_image_as
+from cli.options import CliArgs, CliCommand, build_cli_limits, cli_help_text, parse_cli_args
+from codecs.png import decode_png, encode_png
+from codecs.registry import CodecCapability, list_codec_capabilities
+from codecs.sniff import ImageFormat, format_from_name
+from core.errors import InvalidImageError, PrismError
+from core.image import Image, new_image
+from core.limits import ResourceLimits
+from core.metadata import ImageInfo, strip_private_metadata_from_image_meta
+from core.options import DecodeOptions, EncodeOptions
+from core.pixel import Pixel
+from filters.gaussian import gaussian_blur
+from transforms.border import BorderMode
+from transforms.crop import crop_image
+from transforms.resize import ResizeOptions, resize_with_options
+
+__all__: list[str] = ["CliResult", "run_cli_args", "run_cli"]
+
+CLI_VERSION_TEXT: str = "prism 0.9.6"
+
+class CliResult:
+    """Captured result of a prism CLI invocation."""
+
+    exit_code: int
+    stdout: str
+    stderr: str
+
+    def __init__(self, exit_code: int, stdout: str, stderr: str) -> None:
+        self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+
+def _decode_opts(lim: ResourceLimits) -> DecodeOptions:
+    opt: DecodeOptions = DecodeOptions.default()
+    opt.limits = lim
+    return opt
+
+def _encode_opts(args: CliArgs) -> EncodeOptions:
+    opt: EncodeOptions = EncodeOptions.default()
+    opt.quality = args.quality
+    opt.overwrite = args.overwrite
+    opt.atomic_write = True
+    return opt
+
+def _replace_extension(filename: str, new_ext: str) -> str:
+    parts: list[str] = nox.strings.split(filename, ".")
+    if len(parts) <= 1:
+        return filename + "." + new_ext
+    stem: str = parts[0]
+    i: int = 1
+    while i + 1 < len(parts):
+        stem = stem + "." + parts[i]
+        i += 1
+    return stem + "." + new_ext
+
+def _is_supported_image_ext(filename: str) -> bool:
+    low: str = nox.strings.lower(filename)
+    return nox.strings.ends_with(low, ".png") or nox.strings.ends_with(low, ".ppm") or nox.strings.ends_with(low, ".pgm") or nox.strings.ends_with(low, ".bmp") or nox.strings.ends_with(low, ".gif")
+
+def _format_ext(fmt: ImageFormat) -> str:
+    if fmt == ImageFormat.PNG:
+        return "png"
+    if fmt == ImageFormat.PPM:
+        return "ppm"
+    if fmt == ImageFormat.PGM:
+        return "pgm"
+    if fmt == ImageFormat.BMP:
+        return "bmp"
+    if fmt == ImageFormat.GIF:
+        return "gif"
+    raise InvalidImageError("batch output format not supported for encoding: " + fmt.name())
+
+def _run_benchmarks() -> str:
+    lim: ResourceLimits = ResourceLimits.default()
+    img: Image = new_image(64, 64, Pixel.rgba(64, 128, 192, 255))
+    enc_opt: EncodeOptions = EncodeOptions.default()
+    dec_opt: DecodeOptions = DecodeOptions.default()
+
+    t0: int = nox.time.monotonic_ns()
+    png_buf: Buffer = encode_png(img, enc_opt)
+    t1: int = nox.time.monotonic_ns()
+    dec_img: Image = decode_png(png_buf, dec_opt)
+    t2: int = nox.time.monotonic_ns()
+    rsz_img: Image = resize_with_options(dec_img, 32, 32, ResizeOptions.default())
+    t3: int = nox.time.monotonic_ns()
+    blur_img: Image = gaussian_blur(rsz_img, 1.5, 0, BorderMode.CLAMP)
+    t4: int = nox.time.monotonic_ns()
+
+    enc_us: int = (t1 - t0) // 1000
+    dec_us: int = (t2 - t1) // 1000
+    rsz_us: int = (t3 - t2) // 1000
+    blur_us: int = (t4 - t3) // 1000
+    return "Prism 64x64 Micro-Benchmark (" + str(blur_img.width()) + "x" + str(blur_img.height()) + "):\n  png_encode:    " + str(enc_us) + " us\n  png_decode:    " + str(dec_us) + " us\n  resize_32x32:  " + str(rsz_us) + " us\n  gaussian_blur: " + str(blur_us) + " us"
+
+def run_cli_args(args: CliArgs) -> CliResult:
+    """Execute a parsed CliArgs command without leaking sensitive EXIF data in errors."""
+    try:
+        if args.command == CliCommand.HELP:
+            return CliResult(0, cli_help_text(), "")
+        if args.command == CliCommand.VERSION:
+            return CliResult(0, CLI_VERSION_TEXT, "")
+
+        lim: ResourceLimits = build_cli_limits(args)
+        dopt: DecodeOptions = _decode_opts(lim)
+        eopt: EncodeOptions = _encode_opts(args)
+
+        if args.command == CliCommand.INFO:
+            info: ImageInfo = probe_file(args.input_path, dopt)
+            out: str = "format=" + info.format_name + " width=" + str(info.width) + " height=" + str(info.height) + " pixel_format=" + info.pixel_format.name() + " frames=" + str(info.frame_count) + " exif_orientation=" + str(info.metadata.orientation) + " has_gps=" + str(info.metadata.has_gps_data)
+            return CliResult(0, out, "")
+
+        if args.command == CliCommand.CODECS:
+            caps: list[CodecCapability] = list_codec_capabilities()
+            lines: str = "Supported Codecs:"
+            i: int = 0
+            while i < len(caps):
+                c: CodecCapability = caps[i]
+                lines = lines + "\n  " + c.format.name() + " probe=" + str(c.can_probe) + " decode=" + str(c.can_decode) + " encode=" + str(c.can_encode) + " (" + c.implementation + ")"
+                i += 1
+            return CliResult(0, lines, "")
+
+        if args.command == CliCommand.BENCHMARKS:
+            return CliResult(0, _run_benchmarks(), "")
+
+        if args.command == CliCommand.CONVERT:
+            if args.dry_run:
+                info_c: ImageInfo = probe_file(args.input_path, dopt)
+                return CliResult(0, "[dry-run] convert " + args.input_path + " (" + str(info_c.width) + "x" + str(info_c.height) + ") -> " + args.output_path, "")
+            img_c: Image = open_image(args.input_path, dopt)
+            save_image(img_c, args.output_path, eopt)
+            return CliResult(0, "converted " + args.input_path + " -> " + args.output_path, "")
+
+        if args.command == CliCommand.RESIZE:
+            if args.dry_run:
+                info_r: ImageInfo = probe_file(args.input_path, dopt)
+                return CliResult(0, "[dry-run] resize " + str(info_r.width) + "x" + str(info_r.height) + " -> " + str(args.width) + "x" + str(args.height) + " (" + args.fit_mode.name() + ")", "")
+            img_r: Image = open_image(args.input_path, dopt)
+            ropt: ResizeOptions = ResizeOptions.default()
+            ropt.fit = args.fit_mode
+            resized: Image = resize_with_options(img_r, args.width, args.height, ropt)
+            save_image(resized, args.output_path, eopt)
+            return CliResult(0, "resized " + args.input_path + " -> " + args.output_path + " (" + str(resized.width()) + "x" + str(resized.height()) + ")", "")
+
+        if args.command == CliCommand.CROP:
+            if args.dry_run:
+                return CliResult(0, "[dry-run] crop " + args.input_path + " (" + str(args.crop_x) + "," + str(args.crop_y) + "," + str(args.width) + "x" + str(args.height) + ") -> " + args.output_path, "")
+            img_cr: Image = open_image(args.input_path, dopt)
+            cropped: Image = crop_image(img_cr, args.crop_x, args.crop_y, args.width, args.height)
+            save_image(cropped, args.output_path, eopt)
+            return CliResult(0, "cropped " + args.input_path + " -> " + args.output_path, "")
+
+        if args.command == CliCommand.STRIP_METADATA:
+            if args.dry_run:
+                return CliResult(0, "[dry-run] strip-metadata " + args.input_path + " -> " + args.output_path, "")
+            img_sm: Image = open_image(args.input_path, dopt)
+            cleaned: Image = img_sm.clone()
+            cleaned.metadata = strip_private_metadata_from_image_meta(img_sm.metadata)
+            eopt.strip_private_metadata = True
+            save_image(cleaned, args.output_path, eopt)
+            return CliResult(0, "stripped metadata " + args.input_path + " -> " + args.output_path, "")
+
+        if args.command == CliCommand.BATCH:
+            target_fmt: ImageFormat = format_from_name(args.format_name)
+            ext: str = _format_ext(target_fmt)
+            if not nox.fs.is_dir(args.input_path):
+                raise InvalidImageError("batch input_dir does not exist: " + args.input_path)
+            if not args.dry_run and not nox.fs.exists(args.output_dir):
+                nox.fs.create_dir_all(args.output_dir)
+            entries: list[str] = nox.fs.read_dir(args.input_path)
+            processed: int = 0
+            k: int = 0
+            while k < len(entries):
+                entry: str = entries[k]
+                if _is_supported_image_ext(entry):
+                    in_file: str = nox.path.safe_join(args.input_path, entry)
+                    out_name: str = _replace_extension(entry, ext)
+                    if not args.dry_run:
+                        out_file: str = nox.path.safe_join(args.output_dir, out_name)
+                        b_img: Image = open_image(in_file, dopt)
+                        save_image_as(b_img, out_file, ext, eopt)
+                    processed += 1
+                k += 1
+            if args.dry_run:
+                return CliResult(0, "[dry-run] batch planned " + str(processed) + " file(s) -> " + args.output_dir, "")
+            return CliResult(0, "batch processed " + str(processed) + " file(s) -> " + args.output_dir, "")
+
+        return CliResult(1, "", "error: unsupported command")
+    except PrismError as err:
+        return CliResult(1, "", "prism error: " + err.message)
+    except nox.path.PathError as perr:
+        return CliResult(1, "", "prism error: " + perr.message)
+
+def run_cli(argv: list[str]) -> CliResult:
+    """Parse argv (without program name) and execute the prism CLI command."""
+    try:
+        parsed: CliArgs = parse_cli_args(argv)
+        return run_cli_args(parsed)
+    except PrismError as err:
+        return CliResult(1, "", "prism error: " + err.message)
+    except nox.path.PathError as perr:
+        return CliResult(1, "", "prism error: " + perr.message)

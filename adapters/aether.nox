@@ -1,0 +1,142 @@
+import nox.strings
+from nox.buffer import Buffer
+from codecs.reader import decode_bytes
+from codecs.sniff import ImageFormat
+from codecs.writer import encode_to_format
+from core.errors import DimensionError, InvalidImageError, PrismError, ResourceLimitError, UnsupportedFormatError
+from core.image import Image
+from core.limits import ResourceLimits
+from core.options import DecodeOptions, EncodeOptions
+from transforms.resize import ResizeFit, ResizeOptions, resize_with_options
+
+__all__: list[str] = [
+    "AetherMediaErrorCode",
+    "AetherImageRequest",
+    "AetherImageResponse",
+    "format_to_mime",
+    "negotiate_output_format",
+    "handle_aether_image_request"
+]
+
+enum AetherMediaErrorCode:
+    OK
+    BAD_REQUEST
+    UNSUPPORTED_MEDIA_TYPE
+    PAYLOAD_TOO_LARGE
+    UNPROCESSABLE_ENTITY
+    INTERNAL_ERROR
+
+    def http_status(self) -> int:
+        if self == AetherMediaErrorCode.OK:
+            return 200
+        if self == AetherMediaErrorCode.BAD_REQUEST:
+            return 400
+        if self == AetherMediaErrorCode.UNSUPPORTED_MEDIA_TYPE:
+            return 415
+        if self == AetherMediaErrorCode.PAYLOAD_TOO_LARGE:
+            return 413
+        if self == AetherMediaErrorCode.UNPROCESSABLE_ENTITY:
+            return 422
+        return 500
+
+
+class AetherImageRequest:
+    """Typed Aether API image processing request envelope."""
+
+    payload: Buffer
+    accept_header: str
+    target_width: int
+    target_height: int
+    quality: int
+
+    def __init__(self, payload: Buffer, accept_header: str, target_width: int, target_height: int, quality: int) -> None:
+        self.payload = payload
+        self.accept_header = accept_header
+        self.target_width = target_width
+        self.target_height = target_height
+        self.quality = quality
+
+
+class AetherImageResponse:
+    """Typed Aether API image processing response envelope."""
+
+    ok: bool
+    status_code: int
+    error_code: AetherMediaErrorCode
+    content_type: str
+    body: Buffer
+    error_message: str
+
+    def __init__(self, ok: bool, status_code: int, error_code: AetherMediaErrorCode, content_type: str, body: Buffer, error_message: str) -> None:
+        self.ok = ok
+        self.status_code = status_code
+        self.error_code = error_code
+        self.content_type = content_type
+        self.body = body
+        self.error_message = error_message
+
+
+def format_to_mime(fmt: ImageFormat) -> str:
+    """Map ImageFormat to its canonical MIME content-type string."""
+    if fmt == ImageFormat.PNG:
+        return "image/png"
+    if fmt == ImageFormat.GIF:
+        return "image/gif"
+    if fmt == ImageFormat.BMP:
+        return "image/bmp"
+    if fmt == ImageFormat.PPM:
+        return "image/x-portable-pixmap"
+    if fmt == ImageFormat.PGM:
+        return "image/x-portable-graymap"
+    if fmt == ImageFormat.JPEG:
+        return "image/jpeg"
+    if fmt == ImageFormat.WEBP:
+        return "image/webp"
+    if fmt == ImageFormat.TIFF:
+        return "image/tiff"
+    return "application/octet-stream"
+
+
+def negotiate_output_format(accept_header: str) -> ImageFormat:
+    """Select the best supported pure-Nox output ImageFormat from an HTTP Accept header."""
+    low: str = nox.strings.lower(nox.strings.trim(accept_header))
+    if low == "" or nox.strings.contains(low, "image/png") or nox.strings.contains(low, "image/*") or nox.strings.contains(low, "*/*"):
+        return ImageFormat.PNG
+    if nox.strings.contains(low, "image/gif"):
+        return ImageFormat.GIF
+    if nox.strings.contains(low, "image/bmp"):
+        return ImageFormat.BMP
+    if nox.strings.contains(low, "image/x-portable-pixmap"):
+        return ImageFormat.PPM
+    if nox.strings.contains(low, "image/x-portable-graymap"):
+        return ImageFormat.PGM
+    raise UnsupportedFormatError("no mutually supported image format in Accept header: " + accept_header)
+
+
+def handle_aether_image_request(req: AetherImageRequest, lim: ResourceLimits) -> AetherImageResponse:
+    """Process a typed AetherImageRequest with content negotiation and standard media error codes."""
+    empty_buf: Buffer = Buffer(0)
+    try:
+        out_fmt: ImageFormat = negotiate_output_format(req.accept_header)
+        dopt: DecodeOptions = DecodeOptions.default()
+        dopt.limits = lim
+        img: Image = decode_bytes(req.payload, dopt)
+        if req.target_width > 0 and req.target_height > 0:
+            ropt: ResizeOptions = ResizeOptions.default()
+            ropt.fit = ResizeFit.CONTAIN
+            img = resize_with_options(img, req.target_width, req.target_height, ropt)
+        eopt: EncodeOptions = EncodeOptions.default()
+        eopt.limits = lim
+        eopt.quality = req.quality
+        encoded: Buffer = encode_to_format(img, out_fmt, eopt)
+        return AetherImageResponse(True, 200, AetherMediaErrorCode.OK, format_to_mime(out_fmt), encoded, "")
+    except UnsupportedFormatError as err:
+        return AetherImageResponse(False, 415, AetherMediaErrorCode.UNSUPPORTED_MEDIA_TYPE, "application/json", empty_buf, err.message)
+    except ResourceLimitError as err:
+        return AetherImageResponse(False, 413, AetherMediaErrorCode.PAYLOAD_TOO_LARGE, "application/json", empty_buf, err.message)
+    except DimensionError as err:
+        return AetherImageResponse(False, 422, AetherMediaErrorCode.UNPROCESSABLE_ENTITY, "application/json", empty_buf, err.message)
+    except InvalidImageError as err:
+        return AetherImageResponse(False, 400, AetherMediaErrorCode.BAD_REQUEST, "application/json", empty_buf, err.message)
+    except PrismError as err:
+        return AetherImageResponse(False, 422, AetherMediaErrorCode.UNPROCESSABLE_ENTITY, "application/json", empty_buf, err.message)

@@ -1,0 +1,20 @@
+from nox.buffer import Buffer
+from adapters.aether import AetherImageRequest, AetherImageResponse, handle_aether_image_request
+from adapters.nyx import NyxUploadPolicy, NyxUploadedImage, create_avatar_variant, generate_responsive_variants, validate_and_decode_upload
+from prism import EncodeOptions, Image, Pixel, ResizeOptions, encode_png, new_image
+
+# Build a synthetic uploaded PNG buffer
+src: Image = new_image(32, 16, Pixel.rgba(30, 144, 255, 255))
+raw_png: Buffer = encode_png(src, EncodeOptions.default())
+
+# 1. Nyx upload validation & responsive/avatar generation
+policy: NyxUploadPolicy = NyxUploadPolicy.default()
+uploaded: NyxUploadedImage = validate_and_decode_upload(raw_png, "../../uploads/user photo!!.png", policy)
+variants: list[Image] = generate_responsive_variants(uploaded.image, [16, 8], ResizeOptions.default())
+avatar: Image = create_avatar_variant(uploaded.image, 16)
+
+# 2. Aether content-negotiated API request/response envelope
+req: AetherImageRequest = AetherImageRequest(raw_png, "image/png, */*", 16, 16, 90)
+resp: AetherImageResponse = handle_aether_image_request(req, uploaded.image.limits)
+
+print("image_api-ok " + uploaded.safe_filename + " variants=" + str(len(variants)) + " avatar=" + str(avatar.width()) + "x" + str(avatar.height()) + " status=" + str(resp.status_code))

@@ -8,7 +8,7 @@ from codecs.deflate import adler32_bytes, crc32_bytes, crc32_span, zlib_compress
 from codecs.gif import decode_gif, decode_gif_animation, encode_gif, encode_gif_animation, gif_lzw_compress, gif_lzw_decompress, probe_gif
 from codecs.jpeg_adapter import JpegSubsampling, decode_jpeg, encode_jpeg, is_native_jpeg_available, probe_jpeg, validate_jpeg_encode_options
 from codecs.pgm import decode_pgm, encode_pgm, open_pgm, probe_pgm, save_pgm
-from codecs.png import decode_png, encode_png, open_png, paeth_predictor, probe_png, save_png
+from codecs.png import decode_png, decode_png16, encode_png, open_png, paeth_predictor, probe_png, save_png
 from codecs.ppm import decode_ppm, encode_ppm, open_ppm, probe_ppm, save_ppm
 from codecs.reader import decode_bytes, probe_bytes
 from codecs.registry import CodecCapability, is_format_decode_supported, is_format_encode_supported, list_codec_capabilities
@@ -22,6 +22,7 @@ from composite.layers import Layer, composite_layers, paste_image
 from composite.masks import apply_mask, masked_composite
 from core.color import blend_images_source_over, blend_source_over_linear, blend_source_over_straight, clamp_u8, convert_color_space, image_to_premultiplied, image_to_straight, linear_to_srgb_channel, premultiply_pixel, srgb_to_linear_channel, unpremultiply_pixel
 from core.errors import CodecUnavailableError, ColorProfileError, CorruptDataError, DecodeError, DimensionError, EncodeError, ImageIOError, InvalidImageError, NativeAdapterError, PipelineError, PrismError, ResourceLimitError, UnsupportedFormatError, UnsupportedPixelFormatError
+from core.hdr import Image16, ImageF32, Pixel16, PixelF32
 from core.image import Image, ImageView, MutableImage, new_image, new_image_with_format
 from core.limits import ResourceLimits, checked_add, checked_buffer_size, checked_mul, checked_stride, checked_sub
 from core.metadata import ExifSummary, ImageInfo, ImageMetadata, build_minimal_exif_orientation, parse_exif_buffer, sanitize_exif_buffer, strip_private_metadata_from_image_meta
@@ -33,6 +34,7 @@ from draw.paths import draw_cubic_bezier, draw_polygon, draw_polyline, draw_quad
 from draw.rasterizer import Point2D, draw_line_aa, draw_line_bresenham, flood_fill
 from draw.shapes import draw_circle, draw_ellipse, draw_line, draw_rect, draw_rounded_rect, fill_circle, fill_ellipse, fill_polygon, fill_rect, fill_rounded_rect
 from draw.text import TextAlign, TextMetrics, draw_text, measure_text
+from filters.advanced import canny_edges, clahe
 from filters.convolution import MAX_KERNEL_SIZE, convolve
 from filters.edges import emboss, laplacian, prewitt, sobel
 from filters.effects import ChannelStats, average_hash, channel_histogram, compute_channel_stats, difference_hash, histogram_equalize, image_mae, image_mse, image_psnr, image_ssim, pixelate, sepia, vignette
@@ -40,6 +42,7 @@ from filters.enhance import GrayscaleMode, apply_lut, brightness, contrast, gamm
 from filters.gaussian import MAX_BLUR_RADIUS, box_blur, gaussian_blur, gaussian_kernel_1d
 from filters.median import MAX_MEDIAN_RADIUS, median_filter
 from filters.morphology import MAX_MORPH_RADIUS, dilate, erode, morphology_close, morphology_open
+from filters.quantize import DitherMode, build_median_cut_palette, quantize_image, quantize_with_palette
 from filters.sharpen import sharpen, unsharp_mask
 from pipeline.cache import CacheEntry, PlanCache
 from pipeline.executor import execute_graph_eager, execute_node_eager, execute_pipeline, execute_pipeline_cached, execute_plan
@@ -57,7 +60,7 @@ from transforms.resample import ResampleFilter, bicubic_weight, is_finite_float,
 from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_image, resize_with_options, thumbnail
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 
-PRISM_VERSION: str = "0.9.2"
+PRISM_VERSION: str = "0.9.4"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

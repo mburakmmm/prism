@@ -2,7 +2,7 @@
 
 > **Binding Contract:** [AGENTS.md](../AGENTS.md) §25–§26  
 > **Live Task Checklist:** [todo.md](../todo.md)  
-> **Last Updated:** 2026-11-23
+> **Last Updated:** 2026-12-01
 
 | Phase / Version | Feature / Milestone | Status | `noxc_version` | Target Platforms | Tests | Benchmarks | Known Limits | Date |
 |---|---|---|---|---|---|---|---|---|
@@ -18,8 +18,8 @@
 | **F9 (`v0.8.5`)** | Animation & Multi-Frame Formats (`Frame`, `Animation`, `Timeline`, Pure-NOX GIF87a/GIF89a LZW/Disposal/Loop) | **COMPLETED** | `2.2.38` | macOS arm64 verified (LLVM + QBE + Freestanding animation/GIF) | `tests/codecs/gif_animation_test.nox`, `examples/animation_gif.nox` | LZW reset round-trip, disposal 0..3 & 120-frame budget suite | APNG/Animated WebP deferred | 2026-11-23 |
 | **F10 (`v0.9.0`)** | Pipeline DAG, Safe Algebraic Planner & Halo-Aware Tile Executor | **COMPLETED** | `2.2.38` | macOS arm64 verified (LLVM + QBE + Freestanding pipeline) | `tests/unit/pipeline_test.nox`, `examples/pipeline_demo.nox` | 1,000 random pipelines eager-vs-tiled + LRU cache suite | Single-threaded tile executor (parallel spawn in F11) | 2026-11-23 |
 | **F11 (`v0.9.2`)** | Streaming Reader/Writer, Bounded Disk Spill & Parallel Tile/Batch Execution | **COMPLETED** | `2.2.38` | macOS arm64 verified (LLVM + QBE + `--strict-spawn-shared`) | `tests/unit/streaming_parallel_test.nox`, `examples/batch.nox` | Strip streaming, spill quota & parallel vs sequential bit-exact suite | Streaming targets PPM/PGM; hosted FS | 2026-11-23 |
-| **F12 (`v0.9.4`)** | Advanced Color/Type (`GRAY16`/`RGB16`/`RGBA16`/`RGBAF32`), PNG 16-bit/Adam7, Quantization, Dithering, CLAHE, Canny | **NEXT** | `2.2.38` | All targets | Planned | Planned | Next active phase | - |
-| **F13 (`v0.9.6`)** | `prism` CLI & Ecosystem Adapters (Nyx, Aether, Ember, Aura, SSRF-Safe HTTP) | **PLANNED** | `2.2.38` | Hosted targets | Planned | Planned | - | - |
+| **F12 (`v0.9.4`)** | Advanced Color/Type (`GRAY16`/`RGB16`/`RGBA16`/`RGBAF32`), PNG 16-bit/Adam7, Quantization, Dithering, CLAHE, Canny | **COMPLETED** | `2.2.38` | macOS arm64 verified (LLVM + QBE + Freestanding core/filters) | `tests/unit/advanced_pro_test.nox`, `tests/codecs/png_test.nox` | 16-bit/f32 HDR, Adam7 PNG, Median-Cut, CLAHE & Canny suite | 16-bit PNG encode deferred | 2026-12-01 |
+| **F13 (`v0.9.6`)** | `prism` CLI & Ecosystem Adapters (Nyx, Aether, Ember, Aura, SSRF-Safe HTTP) | **NEXT** | `2.2.38` | Hosted targets | Planned | Planned | Next active phase | - |
 | **F14 (`v0.9.8`)** | Portability Verification (`wasm32-wasi`, `wasm32-freestanding`, Freestanding Core, Mobile Audit) | **PLANNED** | `2.2.38` | Cross-platform | Planned | Planned | - | - |
 | **F15 (`v0.9.9`)** | Security Audit, Corpus Fuzzing, Differential Benchmarks & RC Hardening | **PLANNED** | `2.2.38` | Cross-platform | Planned | Planned | - | - |
 | **F16 (`v1.0.0`)** | Prism 1.0 Stable Release | **PLANNED** | `2.2.38` | Cross-platform | Planned (Full suite + 10+ examples) | Planned | - | - |

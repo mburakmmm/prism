@@ -1,0 +1,297 @@
+import nox.bytes
+import nox.test
+from nox.binary import BinaryWriter
+from nox.buffer import Buffer
+from prism import DecodeOptions, DitherMode, Image, Image16, ImageF32, ImageInfo, MutableImage, Pixel, Pixel16, PixelF32, PixelFormat, ResourceLimits, build_median_cut_palette, canny_edges, clahe, crc32_span, decode_png, decode_png16, new_image, new_image_with_format, probe_png, quantize_image, quantize_with_palette, zlib_compress
+
+def _make_chunk(ctype: str, payload: list[int]) -> list[int]:
+    plen: int = len(payload)
+    buf: Buffer = Buffer(12 + plen)
+    w: BinaryWriter = BinaryWriter(buf)
+    w.write_u32_be(u32(plen))
+    tb: Buffer = nox.bytes.from_str(ctype)
+    w.write_u8(tb.get(0))
+    w.write_u8(tb.get(1))
+    w.write_u8(tb.get(2))
+    w.write_u8(tb.get(3))
+    i: int = 0
+    while i < plen:
+        w.write_u8(u8(payload[i]))
+        i = i + 1
+    crc: int = crc32_span(buf, 4, 4 + plen)
+    w.write_u32_be(u32(crc))
+    return nox.bytes.to_list(buf)
+
+def _append_all(dst: list[int], src: list[int]) -> None:
+    i: int = 0
+    while i < len(src):
+        dst.append(src[i])
+        i = i + 1
+
+def _build_png(width: int, height: int, bit_depth: int, color_type: int, interlace: int, raw_scanlines: list[int]) -> Buffer:
+    out: list[int] = [137, 80, 78, 71, 13, 10, 26, 10]
+    ihdr: list[int] = [width >> 24 & 255, width >> 16 & 255, width >> 8 & 255, width & 255, height >> 24 & 255, height >> 16 & 255, height >> 8 & 255, height & 255, bit_depth, color_type, 0, 0, interlace]
+    _append_all(out, _make_chunk("IHDR", ihdr))
+    scan_buf: Buffer = nox.bytes.from_list(raw_scanlines)
+    zbuf: Buffer = zlib_compress(scan_buf)
+    _append_all(out, _make_chunk("IDAT", nox.bytes.to_list(zbuf)))
+    empty_pl: list[int] = []
+    _append_all(out, _make_chunk("IEND", empty_pl))
+    return nox.bytes.from_list(out)
+
+def _push_be16(dst: list[int], v: int) -> None:
+    dst.append(v >> 8 & 255)
+    dst.append(v & 255)
+
+def test_hdr_16bit_and_f32_roundtrips() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    p16: Pixel16 = Pixel16.rgba(4660, 43981, 32767, 65535)
+    img16: Image16 = Image16.create(4, 3, PixelFormat.RGBA16, p16, lim)
+    got16: Pixel16 = img16.get_pixel(2, 1)
+    nox.test.assert_true(got16.equals(p16), "Image16 get_pixel matches")
+
+    # 8 -> 16 -> 8 exact identity
+    img8: Image = new_image(3, 2, Pixel.rgba(42, 128, 250, 200))
+    up16: Image16 = Image16.from_image8(img8)
+    down8: Image = up16.to_image8()
+    nox.test.assert_true(down8.pixel_equals(img8), "8->16->8 exact identity")
+
+    # ImageF32 linear -> sRGB round-trip
+    f32_img: ImageF32 = ImageF32.from_image8(img8, True)
+    back8: Image = f32_img.to_image8(True)
+    px_back: Pixel = back8.get_pixel(1, 1)
+    nox.test.assert_true(px_back.r >= 41 and px_back.r <= 43, "f32 linear->srgb r")
+    nox.test.assert_true(px_back.g >= 127 and px_back.g <= 129, "f32 linear->srgb g")
+    nox.test.assert_eq_int(px_back.a, 200, "f32 alpha preserved")
+
+    # Exposure & Reinhard tonemap
+    bright: ImageF32 = ImageF32.create(2, 2, PixelF32.rgba(2.0, 4.0, 0.5, 1.0), lim)
+    exposed: ImageF32 = bright.apply_exposure(1.0)
+    epx: PixelF32 = exposed.get_pixel(0, 0)
+    nox.test.assert_true(epx.equals_approx(PixelF32.rgba(4.0, 8.0, 1.0, 1.0), 0.001), "exposure +1 EV doubles linear")
+    tm: ImageF32 = exposed.tonemap_reinhard()
+    tpx: PixelF32 = tm.get_pixel(0, 0)
+    nox.test.assert_true(tpx.r > 0.79 and tpx.r < 0.81, "reinhard 4/(1+4)=0.8")
+    nox.test.assert_true(tpx.b > 0.49 and tpx.b < 0.51, "reinhard 1/(1+1)=0.5")
+
+def test_png_16bit_and_adam7() -> None:
+    opt: DecodeOptions = DecodeOptions.default()
+    # 16-bit RGBA (color_type=6) 1x1
+    raw6: list[int] = [0]
+    _push_be16(raw6, 4660)
+    _push_be16(raw6, 22136)
+    _push_be16(raw6, 39612)
+    _push_be16(raw6, 57072)
+    png6: Buffer = _build_png(1, 1, 16, 6, 0, raw6)
+    info6: ImageInfo = probe_png(png6, opt)
+    nox.test.assert_eq_int(info6.bytes_per_pixel(), 8, "probe_png 16-bit RGBA is RGBA16")
+    img6: Image16 = decode_png16(png6, opt)
+    px6: Pixel16 = img6.get_pixel(0, 0)
+    nox.test.assert_eq_int(px6.r, 4660, "png16 r")
+    nox.test.assert_eq_int(px6.g, 22136, "png16 g")
+    nox.test.assert_eq_int(px6.b, 39612, "png16 b")
+    nox.test.assert_eq_int(px6.a, 57072, "png16 a")
+
+    # 16-bit Grayscale (color_type=0) 1x1
+    raw0: list[int] = [0]
+    _push_be16(raw0, 48879)
+    png0: Buffer = _build_png(1, 1, 16, 0, 0, raw0)
+    info0: ImageInfo = probe_png(png0, opt)
+    nox.test.assert_eq_int(info0.bytes_per_pixel(), 2, "probe_png 16-bit gray is GRAY16")
+    img0: Image16 = decode_png16(png0, opt)
+    nox.test.assert_eq_int(img0.get_pixel(0, 0).r, 48879, "png16 gray sample")
+
+    # 5x5 RGB8 Adam7 interlaced PNG
+    adam_raw: list[int] = []
+    # P1: 1 row of 1 px -> (0,0)
+    adam_raw.append(0)
+    adam_raw.append(10)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    # P2: 1 row of 1 px -> (4,0)
+    adam_raw.append(0)
+    adam_raw.append(20)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    # P3: 1 row of 2 px -> (0,4),(4,4)
+    adam_raw.append(0)
+    adam_raw.append(30)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    adam_raw.append(31)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    # P4: 2 rows of 1 px -> (2,0),(2,4)
+    adam_raw.append(0)
+    adam_raw.append(40)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    adam_raw.append(41)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    # P5: 1 row of 3 px -> (0,2),(2,2),(4,2)
+    adam_raw.append(0)
+    adam_raw.append(50)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    adam_raw.append(51)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    adam_raw.append(52)
+    adam_raw.append(0)
+    adam_raw.append(0)
+    # P6: 3 rows of 2 px
+    row_p6: int = 0
+    while row_p6 < 3:
+        adam_raw.append(0)
+        adam_raw.append(60 + row_p6 * 2)
+        adam_raw.append(0)
+        adam_raw.append(0)
+        adam_raw.append(61 + row_p6 * 2)
+        adam_raw.append(0)
+        adam_raw.append(0)
+        row_p6 += 1
+    # P7: 2 rows of 5 px
+    row_p7: int = 0
+    while row_p7 < 2:
+        adam_raw.append(0)
+        col_p7: int = 0
+        while col_p7 < 5:
+            adam_raw.append(70 + row_p7 * 5 + col_p7)
+            adam_raw.append(0)
+            adam_raw.append(0)
+            col_p7 += 1
+        row_p7 += 1
+    adam_png: Buffer = _build_png(5, 5, 8, 2, 1, adam_raw)
+    adam_img: Image = decode_png(adam_png, opt)
+    nox.test.assert_eq_int(adam_img.get_pixel(0, 0).r, 10, "adam7 P1 (0,0)")
+    nox.test.assert_eq_int(adam_img.get_pixel(4, 0).r, 20, "adam7 P2 (4,0)")
+    nox.test.assert_eq_int(adam_img.get_pixel(4, 4).r, 31, "adam7 P3 (4,4)")
+    nox.test.assert_eq_int(adam_img.get_pixel(2, 4).r, 41, "adam7 P4 (2,4)")
+    nox.test.assert_eq_int(adam_img.get_pixel(2, 2).r, 51, "adam7 P5 (2,2)")
+    nox.test.assert_eq_int(adam_img.get_pixel(3, 4).r, 65, "adam7 P6 (3,4)")
+    nox.test.assert_eq_int(adam_img.get_pixel(4, 3).r, 79, "adam7 P7 (4,3)")
+
+def _in_palette(px: Pixel, pal: list[Pixel]) -> bool:
+    for c in pal:
+        if c.r == px.r and c.g == px.g and c.b == px.b and c.a == px.a:
+            return True
+    return False
+
+def test_quantize_median_cut_and_dithering() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    grad_m: MutableImage = MutableImage.create(16, 16, PixelFormat.RGB8, Pixel.rgb(0, 0, 0), lim)
+    y: int = 0
+    while y < 16:
+        x: int = 0
+        while x < 16:
+            grad_m.set_pixel(x, y, Pixel.rgb(x * 16, y * 16, (x + y) * 8))
+            x += 1
+        y += 1
+    grad: Image = grad_m.to_image()
+
+    pal: list[Pixel] = build_median_cut_palette(grad, 8)
+    nox.test.assert_true(len(pal) > 0 and len(pal) <= 8, "palette size <= 8")
+
+    q_none: Image = quantize_with_palette(grad, pal, DitherMode.NONE)
+    q_fs: Image = quantize_image(grad, 8, DitherMode.FLOYD_STEINBERG)
+    q_bayer: Image = quantize_image(grad, 8, DitherMode.ORDERED_BAYER4)
+
+    y = 0
+    while y < 16:
+        x2: int = 0
+        while x2 < 16:
+            nox.test.assert_true(_in_palette(q_none.get_pixel(x2, y), pal), "NONE in palette")
+            nox.test.assert_true(_in_palette(q_fs.get_pixel(x2, y), pal), "FS in palette")
+            nox.test.assert_true(_in_palette(q_bayer.get_pixel(x2, y), pal), "Bayer in palette")
+            x2 += 1
+        y += 1
+
+def test_clahe_and_canny_edges() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    # Low contrast 2D ramp 100..162 on 32x32 (input range 62, 31 unique bins per 2x2 tile)
+    lowc_m: MutableImage = MutableImage.create(32, 32, PixelFormat.GRAY8, Pixel.gray(100), lim)
+    y: int = 0
+    while y < 32:
+        x: int = 0
+        while x < 32:
+            lowc_m.set_pixel(x, y, Pixel.gray(100 + x + y))
+            x += 1
+        y += 1
+    lowc: Image = lowc_m.to_image()
+    enh_low: Image = clahe(lowc, 2, 2, 2.0)
+    enh_high: Image = clahe(lowc, 2, 2, 8.0)
+    min_l: int = 255
+    max_l: int = 0
+    min_h: int = 255
+    max_h: int = 0
+    y = 0
+    while y < 32:
+        x2: int = 0
+        while x2 < 32:
+            vl: int = enh_low.get_pixel(x2, y).r
+            if vl < min_l:
+                min_l = vl
+            if vl > max_l:
+                max_l = vl
+            vh: int = enh_high.get_pixel(x2, y).r
+            if vh < min_h:
+                min_h = vh
+            if vh > max_h:
+                max_h = vh
+            x2 += 1
+        y += 1
+    range_low: int = max_l - min_l
+    range_high: int = max_h - min_h
+    nox.test.assert_true(range_high > 100, "CLAHE expands local dynamic range")
+    nox.test.assert_true(range_high > range_low, "CLAHE higher clip_limit yields stronger contrast")
+
+    failed_clahe: bool = False
+    try:
+        bad_clahe: Image = clahe(lowc, 0, 2, 2.0)
+    except:
+        failed_clahe = True
+    nox.test.assert_true(failed_clahe, "CLAHE rejects tile_grid_x <= 0")
+
+    # Bright 6x6 square on dark 12x12 canvas
+    sq_m: MutableImage = MutableImage.create(12, 12, PixelFormat.GRAY8, Pixel.gray(0), lim)
+    sy: int = 3
+    while sy < 9:
+        sx: int = 3
+        while sx < 9:
+            sq_m.set_pixel(sx, sy, Pixel.gray(255))
+            sx += 1
+        sy += 1
+    sq: Image = sq_m.to_image()
+    edges: Image = canny_edges(sq, 1.0, 20.0, 60.0)
+    nox.test.assert_eq_int(edges.get_pixel(0, 0).r, 0, "canny exterior is 0")
+    nox.test.assert_eq_int(edges.get_pixel(6, 6).r, 0, "canny interior is 0")
+
+    top_hits: int = 0
+    left_hits: int = 0
+    tx: int = 3
+    while tx < 9:
+        if edges.get_pixel(tx, 2).r == 255 or edges.get_pixel(tx, 3).r == 255:
+            top_hits += 1
+        tx += 1
+    ly: int = 3
+    while ly < 9:
+        if edges.get_pixel(2, ly).r == 255 or edges.get_pixel(3, ly).r == 255:
+            left_hits += 1
+        ly += 1
+    nox.test.assert_true(top_hits >= 4, "canny detects top edge")
+    nox.test.assert_true(left_hits >= 4, "canny detects left edge")
+
+    failed_canny: bool = False
+    try:
+        bad_canny: Image = canny_edges(sq, 1.0, 80.0, 20.0)
+    except:
+        failed_canny = True
+    nox.test.assert_true(failed_canny, "canny rejects low > high")
+
+test_hdr_16bit_and_f32_roundtrips()
+test_png_16bit_and_adam7()
+test_quantize_median_cut_and_dithering()
+test_clahe_and_canny_edges()
+print("advanced_pro_test-ok")

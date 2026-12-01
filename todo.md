@@ -486,15 +486,15 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 **Hedef:** 16-bit ve float32 piksel temsilleri, PNG 16-bit / Adam7 interlace, renk niceleme (quantization), dithering, CLAHE ve Canny kenar bulma.
 
 #### F12.1 — Yüksek Bit Derinliği ve İleri Algoritmalar
-- [ ] `GRAY16`, `RGB16`, `RGBA16` (16-bit kanal) ve `RGBAF32` (32-bit float kanal) dönüşüm ve yüksek doğruluklu işlem yüzeyi.
-- [ ] PNG 16-bit (big-endian sample) ve Adam7 (7-pass interlace) decode desteği.
-- [ ] Renk niceleme (palette quantization) ve Floyd–Steinberg / Ordered Bayer dithering (özellikle GIF ve 8-bit indexed PNG üretimi için).
-- [ ] CLAHE (Contrast Limited Adaptive Histogram Equalization) ve Canny (Gaussian + Sobel gradyan + non-maximum suppression + hysteresis thresholding) kenar bulma.
+- [x] `GRAY16`, `RGB16`, `RGBA16` (16-bit kanal) ve `RGBAF32` (32-bit float kanal) dönüşüm ve yüksek doğruluklu işlem yüzeyi (`core/hdr.nox`).
+- [x] PNG 16-bit (big-endian sample) ve Adam7 (7-pass interlace) decode desteği (`codecs/png.nox`).
+- [x] Renk niceleme (palette quantization) ve Floyd–Steinberg / Ordered Bayer dithering (`filters/quantize.nox`).
+- [x] CLAHE (Contrast Limited Adaptive Histogram Equalization) ve Canny (Gaussian + Sobel gradyan + non-maximum suppression + hysteresis thresholding) kenar bulma (`filters/advanced.nox`).
 
 #### Faz F12 (`v0.9.4`) Çıkış Kapısı
-- [ ] 16-bit ve float32 sayısal referans testleri geçiyor.
-- [ ] PNG 16-bit ve Adam7 interlaced fixture decode testleri geçiyor.
-- [ ] Quantization, dithering, CLAHE ve Canny deterministik golden testleri geçiyor.
+- [x] 16-bit ve float32 sayısal referans testleri geçiyor (`tests/unit/advanced_pro_test.nox`).
+- [x] PNG 16-bit ve Adam7 interlaced fixture decode testleri geçiyor (`tests/unit/advanced_pro_test.nox`, `tests/codecs/png_test.nox`).
+- [x] Quantization, dithering, CLAHE ve Canny deterministik golden testleri geçiyor (`tests/unit/advanced_pro_test.nox`).
 
 ---
 
@@ -931,4 +931,23 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
   noxc run examples/batch.nox
   noxc run --backend qbe examples/batch.nox
   => batch-example-ok 4 16 16
+  ```
+
+### Faz F12 (`v0.9.4`) Doğrulama Kaydı — 2026-12-01
+
+- **Derleyici & Ortam:** `noxc 2.2.38` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding core/hdr.nox
+  noxc check --profile freestanding filters/quantize.nox
+  noxc check --profile freestanding filters/advanced.nox
+  => 0 type errors
+
+  noxc test
+  => 15 passed, 0 failed (15 total, including advanced_pro_test-ok)
+
+  noxc test --backend qbe
+  => 15 passed, 0 failed (15 total, including advanced_pro_test-ok)
   ```

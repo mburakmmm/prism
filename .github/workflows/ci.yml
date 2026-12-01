@@ -100,6 +100,9 @@ jobs:
           noxc check --profile freestanding codecs/webp_adapter.nox
           noxc check --profile freestanding codecs/tiff_adapter.nox
           noxc check --profile freestanding codecs/gif.nox
+          noxc check --profile freestanding core/hdr.nox
+          noxc check --profile freestanding filters/quantize.nox
+          noxc check --profile freestanding filters/advanced.nox
           noxc check --profile freestanding pipeline/nodes.nox
           noxc check --profile freestanding pipeline/graph.nox
           noxc check --profile freestanding pipeline/planner.nox

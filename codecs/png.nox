@@ -5,6 +5,7 @@ from nox.buffer import Buffer
 from nox.fs import FsError
 from codecs.deflate import crc32_span, zlib_compress, zlib_decompress
 from core.errors import CorruptDataError, DimensionError, ImageIOError, ResourceLimitError, UnsupportedFormatError, UnsupportedPixelFormatError
+from core.hdr import Image16, Pixel16
 from core.image import Image
 from core.limits import checked_add, checked_mul
 from core.metadata import ExifSummary, ImageInfo, ImageMetadata, build_minimal_exif_orientation, parse_exif_buffer
@@ -13,7 +14,7 @@ from core.pixel import AlphaMode, ColorSpace, Pixel, PixelFormat
 from core.storage import PixelStorage
 from transforms.rotate import apply_exif_orientation
 
-__all__: list[str] = ["paeth_predictor", "probe_png", "decode_png", "encode_png", "save_png", "open_png"]
+__all__: list[str] = ["paeth_predictor", "probe_png", "decode_png", "decode_png16", "encode_png", "save_png", "open_png"]
 
 def paeth_predictor(a: int, b: int, c: int) -> int:
     """RFC 2083 section 6.6 Paeth scanline predictor."""
@@ -55,7 +56,7 @@ def _read_u16_be_at(data: Buffer, offset: int) -> int:
 def _validate_color_and_depth(color_type: int, bit_depth: int) -> None:
     if bit_depth == 16:
         if color_type == 0 or color_type == 2 or color_type == 4 or color_type == 6:
-            raise UnsupportedPixelFormatError("16-bit PNG is not supported in 8-bit core (scheduled for Phase F12)")
+            return
         raise CorruptDataError("invalid PNG color_type=" + str(color_type) + " with bit_depth=16")
 
     if color_type == 0:
@@ -91,6 +92,27 @@ def _target_pixel_format(color_type: int, has_trns: bool) -> PixelFormat:
         return PixelFormat.RGB8
     return PixelFormat.RGBA8
 
+def _target_pixel_format_16(color_type: int, bit_depth: int, has_trns: bool) -> PixelFormat:
+    if bit_depth == 16:
+        if color_type == 0:
+            if has_trns:
+                return PixelFormat.RGBA16
+            return PixelFormat.GRAY16
+        if color_type == 2:
+            if has_trns:
+                return PixelFormat.RGBA16
+            return PixelFormat.RGB16
+        return PixelFormat.RGBA16
+    if color_type == 0:
+        if has_trns:
+            return PixelFormat.RGBA16
+        return PixelFormat.GRAY16
+    if color_type == 2 or color_type == 3:
+        if has_trns:
+            return PixelFormat.RGBA16
+        return PixelFormat.RGB16
+    return PixelFormat.RGBA16
+
 def _scanline_data_bytes(width: int, color_type: int, bit_depth: int) -> int:
     channels: int = 1
     if color_type == 2:
@@ -104,6 +126,14 @@ def _scanline_data_bytes(width: int, color_type: int, bit_depth: int) -> int:
     return checked_add(total_bits, 7) // 8
 
 def _filter_bpp(color_type: int, bit_depth: int) -> int:
+    if bit_depth == 16:
+        if color_type == 2:
+            return 6
+        if color_type == 4:
+            return 4
+        if color_type == 6:
+            return 8
+        return 2
     if color_type == 2:
         return 3
     if color_type == 4:
@@ -117,6 +147,7 @@ class _PngParsed:
     height: int
     bit_depth: int
     color_type: int
+    interlace_method: int
     has_plte: bool
     palette_r: list[int]
     palette_g: list[int]
@@ -141,6 +172,7 @@ class _PngParsed:
         self.height = 0
         self.bit_depth = 0
         self.color_type = 0
+        self.interlace_method = 0
         self.has_plte = False
         self.palette_r = []
         self.palette_g = []
@@ -228,9 +260,7 @@ def _parse_png_chunks(data: Buffer, opt: DecodeOptions, collect_idat: bool) -> _
 
             if comp_m != 0 or filt_m != 0:
                 raise CorruptDataError("invalid PNG compression or filter method in IHDR")
-            if interlace_m == 1:
-                raise UnsupportedFormatError("PNG Adam7 interlacing is not supported in v0.5.0 (scheduled for Phase F12)")
-            if interlace_m != 0:
+            if interlace_m != 0 and interlace_m != 1:
                 raise CorruptDataError("invalid PNG interlace method: " + str(interlace_m))
 
             _validate_color_and_depth(ct, bd)
@@ -239,6 +269,7 @@ def _parse_png_chunks(data: Buffer, opt: DecodeOptions, collect_idat: bool) -> _
             parsed.height = h
             parsed.bit_depth = bd
             parsed.color_type = ct
+            parsed.interlace_method = interlace_m
             seen_ihdr = True
         elif ctype == "PLTE":
             if seen_idat or parsed.has_plte:
@@ -268,14 +299,22 @@ def _parse_png_chunks(data: Buffer, opt: DecodeOptions, collect_idat: bool) -> _
             elif parsed.color_type == 0:
                 if chunk_len != 2:
                     raise CorruptDataError("PNG grayscale tRNS chunk length must be 2")
-                parsed.trns_gray = _read_u16_be_at(data, data_start) & 255
+                if parsed.bit_depth == 16:
+                    parsed.trns_gray = _read_u16_be_at(data, data_start)
+                else:
+                    parsed.trns_gray = _read_u16_be_at(data, data_start) & 255
                 parsed.has_trns = True
             elif parsed.color_type == 2:
                 if chunk_len != 6:
                     raise CorruptDataError("PNG truecolor tRNS chunk length must be 6")
-                parsed.trns_r = _read_u16_be_at(data, data_start) & 255
-                parsed.trns_g = _read_u16_be_at(data, data_start + 2) & 255
-                parsed.trns_b = _read_u16_be_at(data, data_start + 4) & 255
+                if parsed.bit_depth == 16:
+                    parsed.trns_r = _read_u16_be_at(data, data_start)
+                    parsed.trns_g = _read_u16_be_at(data, data_start + 2)
+                    parsed.trns_b = _read_u16_be_at(data, data_start + 4)
+                else:
+                    parsed.trns_r = _read_u16_be_at(data, data_start) & 255
+                    parsed.trns_g = _read_u16_be_at(data, data_start + 2) & 255
+                    parsed.trns_b = _read_u16_be_at(data, data_start + 4) & 255
                 parsed.has_trns = True
             else:
                 raise CorruptDataError("tRNS chunk is prohibited for PNG color_type " + str(parsed.color_type))
@@ -330,6 +369,8 @@ def probe_png(data: Buffer, opt: DecodeOptions) -> ImageInfo:
     """Inspect a PNG stream's chunks and CRC-32 checksums without inflating IDAT pixels."""
     parsed: _PngParsed = _parse_png_chunks(data, opt, False)
     fmt: PixelFormat = _target_pixel_format(parsed.color_type, parsed.has_trns)
+    if parsed.bit_depth == 16:
+        fmt = _target_pixel_format_16(parsed.color_type, 16, parsed.has_trns)
     out_bpp: int = fmt.bytes_per_pixel()
     opt.limits.validate_dimensions(parsed.width, parsed.height, out_bpp)
 
@@ -409,15 +450,91 @@ def _scale_subbyte_gray(sample: int, bit_depth: int) -> int:
         return sample * 85
     return sample * 255
 
-def decode_png(data: Buffer, opt: DecodeOptions) -> Image:
-    """Decode an 8-bit (or sub-8-bit grayscale/indexed) PNG Buffer into a GRAY8, RGB8, or RGBA8 Image."""
-    parsed: _PngParsed = _parse_png_chunks(data, opt, True)
-    fmt: PixelFormat = _target_pixel_format(parsed.color_type, parsed.has_trns)
-    out_bpp: int = fmt.bytes_per_pixel()
-    total_pixel_bytes: int = opt.limits.validate_dimensions(parsed.width, parsed.height, out_bpp)
+def _decode_png_pixel16(unfiltered: Buffer, row_start: int, x: int, parsed: _PngParsed) -> Pixel16:
+    if parsed.bit_depth == 16:
+        if parsed.color_type == 0:
+            g16: int = _read_u16_be_at(unfiltered, row_start + x * 2)
+            if parsed.has_trns and g16 == parsed.trns_gray:
+                return Pixel16.rgba(g16, g16, g16, 0)
+            return Pixel16.gray(g16)
+        if parsed.color_type == 2:
+            r16: int = _read_u16_be_at(unfiltered, row_start + x * 6)
+            g2_16: int = _read_u16_be_at(unfiltered, row_start + x * 6 + 2)
+            b16: int = _read_u16_be_at(unfiltered, row_start + x * 6 + 4)
+            if parsed.has_trns and r16 == parsed.trns_r and g2_16 == parsed.trns_g and b16 == parsed.trns_b:
+                return Pixel16.rgba(r16, g2_16, b16, 0)
+            return Pixel16.rgb(r16, g2_16, b16)
+        if parsed.color_type == 4:
+            g4_16: int = _read_u16_be_at(unfiltered, row_start + x * 4)
+            a4_16: int = _read_u16_be_at(unfiltered, row_start + x * 4 + 2)
+            return Pixel16.rgba(g4_16, g4_16, g4_16, a4_16)
+        r6_16: int = _read_u16_be_at(unfiltered, row_start + x * 8)
+        g6_16: int = _read_u16_be_at(unfiltered, row_start + x * 8 + 2)
+        b6_16: int = _read_u16_be_at(unfiltered, row_start + x * 8 + 4)
+        a6_16: int = _read_u16_be_at(unfiltered, row_start + x * 8 + 6)
+        return Pixel16.rgba(r6_16, g6_16, b6_16, a6_16)
 
-    row_data_bytes: int = _scanline_data_bytes(parsed.width, parsed.color_type, parsed.bit_depth)
-    raw_scanline_bytes: int = checked_mul(parsed.height, checked_add(row_data_bytes, 1))
+    if parsed.color_type == 0:
+        raw_g: int = _extract_packed_sample(unfiltered, row_start, x, parsed.bit_depth)
+        g_u8: int = _scale_subbyte_gray(raw_g, parsed.bit_depth)
+        if parsed.has_trns and raw_g == parsed.trns_gray:
+            return Pixel16.rgba(g_u8 * 257, g_u8 * 257, g_u8 * 257, 0)
+        return Pixel16.gray(g_u8 * 257)
+    if parsed.color_type == 2:
+        r2: int = int(unfiltered.get(row_start + x * 3))
+        g2: int = int(unfiltered.get(row_start + x * 3 + 1))
+        b2: int = int(unfiltered.get(row_start + x * 3 + 2))
+        if parsed.has_trns and r2 == parsed.trns_r and g2 == parsed.trns_g and b2 == parsed.trns_b:
+            return Pixel16.rgba(r2 * 257, g2 * 257, b2 * 257, 0)
+        return Pixel16.rgb(r2 * 257, g2 * 257, b2 * 257)
+    if parsed.color_type == 3:
+        pal_idx: int = _extract_packed_sample(unfiltered, row_start, x, parsed.bit_depth)
+        if pal_idx < 0 or pal_idx >= len(parsed.palette_r):
+            raise CorruptDataError("PNG palette index " + str(pal_idx) + " exceeds PLTE size " + str(len(parsed.palette_r)))
+        pa: int = 255
+        if parsed.has_trns:
+            pa = parsed.palette_a[pal_idx]
+        return Pixel16.rgba(parsed.palette_r[pal_idx] * 257, parsed.palette_g[pal_idx] * 257, parsed.palette_b[pal_idx] * 257, pa * 257)
+    if parsed.color_type == 4:
+        g4: int = int(unfiltered.get(row_start + x * 2))
+        a4: int = int(unfiltered.get(row_start + x * 2 + 1))
+        return Pixel16.rgba(g4 * 257, g4 * 257, g4 * 257, a4 * 257)
+    r6: int = int(unfiltered.get(row_start + x * 4))
+    g6: int = int(unfiltered.get(row_start + x * 4 + 1))
+    b6: int = int(unfiltered.get(row_start + x * 4 + 2))
+    a6: int = int(unfiltered.get(row_start + x * 4 + 3))
+    return Pixel16.rgba(r6 * 257, g6 * 257, b6 * 257, a6 * 257)
+
+def _adam7_pass_dim(total_dim: int, start: int, step: int) -> int:
+    if total_dim <= start:
+        return 0
+    return (total_dim - start + step - 1) // step
+
+def decode_png16(data: Buffer, opt: DecodeOptions) -> Image16:
+    """Decode any 8-bit, sub-8-bit, 16-bit, or Adam7 interlaced PNG Buffer into a full-precision Image16."""
+    parsed: _PngParsed = _parse_png_chunks(data, opt, True)
+    fmt16: PixelFormat = _target_pixel_format_16(parsed.color_type, parsed.bit_depth, parsed.has_trns)
+    opt.limits.validate_dimensions(parsed.width, parsed.height, fmt16.bytes_per_pixel())
+
+    x0s: list[int] = [0, 4, 0, 2, 0, 1, 0]
+    y0s: list[int] = [0, 0, 4, 0, 2, 0, 1]
+    dxs: list[int] = [8, 8, 4, 4, 2, 2, 1]
+    dys: list[int] = [8, 8, 8, 4, 4, 2, 2]
+
+    raw_scanline_bytes: int = 0
+    if parsed.interlace_method == 0:
+        row_data_bytes: int = _scanline_data_bytes(parsed.width, parsed.color_type, parsed.bit_depth)
+        raw_scanline_bytes = checked_mul(parsed.height, checked_add(row_data_bytes, 1))
+    else:
+        p: int = 0
+        while p < 7:
+            pw: int = _adam7_pass_dim(parsed.width, x0s[p], dxs[p])
+            ph: int = _adam7_pass_dim(parsed.height, y0s[p], dys[p])
+            if pw > 0 and ph > 0:
+                p_row: int = _scanline_data_bytes(pw, parsed.color_type, parsed.bit_depth)
+                raw_scanline_bytes = checked_add(raw_scanline_bytes, checked_mul(ph, checked_add(p_row, 1)))
+            p = p + 1
+
     if raw_scanline_bytes > opt.limits.max_decoded_bytes:
         raise ResourceLimitError("PNG scanline buffer exceeds max_decoded_bytes")
 
@@ -433,80 +550,55 @@ def decode_png(data: Buffer, opt: DecodeOptions) -> Image:
         raise CorruptDataError("inflated PNG IDAT byte count mismatch: expected " + str(raw_scanline_bytes) + ", got " + str(inflated.len()))
 
     fbpp: int = _filter_bpp(parsed.color_type, parsed.bit_depth)
-    unfiltered: Buffer = _unfilter_scanlines(inflated, parsed.height, row_data_bytes, fbpp)
-
-    out_buf: Buffer = Buffer(total_pixel_bytes)
-    out_stride: int = checked_mul(parsed.width, out_bpp)
-
-    y: int = 0
-    while y < parsed.height:
-        src_row: int = y * row_data_bytes
-        dst_row: int = y * out_stride
-        x: int = 0
-        while x < parsed.width:
-            dst_off: int = dst_row + x * out_bpp
-            if parsed.color_type == 0:
-                raw_g: int = _extract_packed_sample(unfiltered, src_row, x, parsed.bit_depth)
-                g_u8: int = _scale_subbyte_gray(raw_g, parsed.bit_depth)
-                if parsed.has_trns:
-                    a_g: int = 255
-                    if raw_g == parsed.trns_gray:
-                        a_g = 0
-                    out_buf.set(dst_off, u8(g_u8))
-                    out_buf.set(dst_off + 1, u8(g_u8))
-                    out_buf.set(dst_off + 2, u8(g_u8))
-                    out_buf.set(dst_off + 3, u8(a_g))
-                else:
-                    out_buf.set(dst_off, u8(g_u8))
-            elif parsed.color_type == 2:
-                r2: int = int(unfiltered.get(src_row + x * 3))
-                g2: int = int(unfiltered.get(src_row + x * 3 + 1))
-                b2: int = int(unfiltered.get(src_row + x * 3 + 2))
-                out_buf.set(dst_off, u8(r2))
-                out_buf.set(dst_off + 1, u8(g2))
-                out_buf.set(dst_off + 2, u8(b2))
-                if parsed.has_trns:
-                    a2: int = 255
-                    if r2 == parsed.trns_r and g2 == parsed.trns_g and b2 == parsed.trns_b:
-                        a2 = 0
-                    out_buf.set(dst_off + 3, u8(a2))
-            elif parsed.color_type == 3:
-                pal_idx: int = _extract_packed_sample(unfiltered, src_row, x, parsed.bit_depth)
-                if pal_idx < 0 or pal_idx >= len(parsed.palette_r):
-                    raise CorruptDataError("PNG palette index " + str(pal_idx) + " exceeds PLTE size " + str(len(parsed.palette_r)))
-                out_buf.set(dst_off, u8(parsed.palette_r[pal_idx]))
-                out_buf.set(dst_off + 1, u8(parsed.palette_g[pal_idx]))
-                out_buf.set(dst_off + 2, u8(parsed.palette_b[pal_idx]))
-                if parsed.has_trns:
-                    out_buf.set(dst_off + 3, u8(parsed.palette_a[pal_idx]))
-            elif parsed.color_type == 4:
-                g4: u8 = unfiltered.get(src_row + x * 2)
-                a4: u8 = unfiltered.get(src_row + x * 2 + 1)
-                out_buf.set(dst_off, g4)
-                out_buf.set(dst_off + 1, g4)
-                out_buf.set(dst_off + 2, g4)
-                out_buf.set(dst_off + 3, a4)
-            else:
-                out_buf.set(dst_off, unfiltered.get(src_row + x * 4))
-                out_buf.set(dst_off + 1, unfiltered.get(src_row + x * 4 + 1))
-                out_buf.set(dst_off + 2, unfiltered.get(src_row + x * 4 + 2))
-                out_buf.set(dst_off + 3, unfiltered.get(src_row + x * 4 + 3))
-            x = x + 1
-        y = y + 1
-
-    store: PixelStorage = PixelStorage(parsed.width, parsed.height, out_stride, fmt, out_buf, opt.limits)
-    alpha: AlphaMode = AlphaMode.OPAQUE
-    if fmt.has_alpha():
-        alpha = AlphaMode.STRAIGHT
-    meta: ImageMetadata = _build_metadata_from_parsed(parsed, opt)
-    cspace: ColorSpace = ColorSpace.SRGB
+    out16: Image16 = Image16.create(parsed.width, parsed.height, fmt16, Pixel16.transparent(), opt.limits)
+    out16.metadata = _build_metadata_from_parsed(parsed, opt)
     if not opt.assume_srgb and not parsed.has_iccp:
-        cspace = ColorSpace.UNKNOWN
-    img: Image = Image(store, cspace, alpha, meta, opt.limits)
+        out16.color_space = ColorSpace.UNKNOWN
 
-    if opt.autorotate and parsed.orientation > 1:
-        return apply_exif_orientation(img, parsed.orientation)
-    return img
+    if parsed.interlace_method == 0:
+        row_bytes: int = _scanline_data_bytes(parsed.width, parsed.color_type, parsed.bit_depth)
+        unfiltered: Buffer = _unfilter_scanlines(inflated, parsed.height, row_bytes, fbpp)
+        y: int = 0
+        while y < parsed.height:
+            src_row: int = y * row_bytes
+            x: int = 0
+            while x < parsed.width:
+                out16.set_pixel(x, y, _decode_png_pixel16(unfiltered, src_row, x, parsed))
+                x = x + 1
+            y = y + 1
+    else:
+        pass_off: int = 0
+        p2: int = 0
+        while p2 < 7:
+            pw2: int = _adam7_pass_dim(parsed.width, x0s[p2], dxs[p2])
+            ph2: int = _adam7_pass_dim(parsed.height, y0s[p2], dys[p2])
+            if pw2 > 0 and ph2 > 0:
+                p_row2: int = _scanline_data_bytes(pw2, parsed.color_type, parsed.bit_depth)
+                p_bytes: int = checked_mul(ph2, checked_add(p_row2, 1))
+                pass_raw: Buffer = _slice_chunk_buffer(inflated, pass_off, p_bytes)
+                pass_unfilt: Buffer = _unfilter_scanlines(pass_raw, ph2, p_row2, fbpp)
+                py: int = 0
+                while py < ph2:
+                    dst_y: int = y0s[p2] + py * dys[p2]
+                    src_r2: int = py * p_row2
+                    px: int = 0
+                    while px < pw2:
+                        dst_x: int = x0s[p2] + px * dxs[p2]
+                        out16.set_pixel(dst_x, dst_y, _decode_png_pixel16(pass_unfilt, src_r2, px, parsed))
+                        px = px + 1
+                    py = py + 1
+                pass_off = pass_off + p_bytes
+            p2 = p2 + 1
+
+    return out16
+
+def decode_png(data: Buffer, opt: DecodeOptions) -> Image:
+    """Decode an 8-bit, sub-8-bit, 16-bit, or Adam7 interlaced PNG Buffer into a GRAY8, RGB8, or RGBA8 Image."""
+    img16: Image16 = decode_png16(data, opt)
+    img8: Image = img16.to_image8()
+    if opt.autorotate and img8.metadata.orientation > 1:
+        return apply_exif_orientation(img8, img8.metadata.orientation)
+    return img8
 
 def _signed_byte_cost(b: int) -> int:
     v: int = b & 255

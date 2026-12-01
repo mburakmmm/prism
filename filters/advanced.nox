@@ -1,0 +1,327 @@
+import nox.mathx
+from core.color import clamp_u8
+from core.errors import DimensionError, InvalidImageError
+from core.image import Image, MutableImage
+from core.pixel import Pixel, PixelFormat
+from filters.gaussian import gaussian_blur
+from transforms.border import BorderMode
+from transforms.resample import require_finite_float
+
+__all__: list[str] = ["clahe", "canny_edges"]
+
+def _build_clahe_tile_lut(img: Image, x0: int, y0: int, x1: int, y1: int, clip_limit: float) -> list[int]:
+    hist: list[int] = []
+    i: int = 0
+    while i < 256:
+        hist.append(0)
+        i = i + 1
+
+    count: int = 0
+    y: int = y0
+    while y < y1:
+        x: int = x0
+        while x < x1:
+            lum: int = img.get_pixel(x, y).luma_srgb()
+            hist[lum] = hist[lum] + 1
+            count = count + 1
+            x = x + 1
+        y = y + 1
+
+    if count == 0:
+        ident: list[int] = []
+        k: int = 0
+        while k < 256:
+            ident.append(k)
+            k = k + 1
+        return ident
+
+    clip_thresh: int = int(nox.mathx.floor(clip_limit * float(count) / 256.0 + 0.5))
+    if clip_thresh < 1:
+        clip_thresh = 1
+
+    excess: int = 0
+    i = 0
+    while i < 256:
+        if hist[i] > clip_thresh:
+            excess = excess + (hist[i] - clip_thresh)
+            hist[i] = clip_thresh
+        i = i + 1
+
+    redist_each: int = excess // 256
+    rem: int = excess % 256
+    acc: int = 0
+    i = 0
+    while i < 256:
+        hist[i] = hist[i] + redist_each
+        acc = acc + rem
+        if acc >= 256:
+            hist[i] = hist[i] + 1
+            acc = acc - 256
+        i = i + 1
+
+    lut: list[int] = []
+    cdf: int = 0
+    i = 0
+    while i < 256:
+        cdf = cdf + hist[i]
+        mapped: int = clamp_u8(int(nox.mathx.floor(float(cdf) * 255.0 / float(count) + 0.5)))
+        lut.append(mapped)
+        i = i + 1
+    return lut
+
+def clahe(img: Image, tile_grid_x: int, tile_grid_y: int, clip_limit: float) -> Image:
+    """Contrast Limited Adaptive Histogram Equalization (CLAHE) with bilinear tile-center interpolation."""
+    if tile_grid_x < 1 or tile_grid_x > 32 or tile_grid_y < 1 or tile_grid_y > 32:
+        raise DimensionError("clahe tile_grid_x and tile_grid_y must be in range [1, 32]")
+    require_finite_float(clip_limit, "clip_limit")
+    if clip_limit <= 0.0:
+        raise InvalidImageError("clahe clip_limit must be positive")
+
+    w: int = img.width()
+    h: int = img.height()
+    gx: int = tile_grid_x
+    gy: int = tile_grid_y
+    if gx > w:
+        gx = w
+    if gy > h:
+        gy = h
+
+    luts: list[list[int]] = []
+    ty: int = 0
+    while ty < gy:
+        y0: int = ty * h // gy
+        y1: int = (ty + 1) * h // gy
+        tx: int = 0
+        while tx < gx:
+            x0: int = tx * w // gx
+            x1: int = (tx + 1) * w // gx
+            luts.append(_build_clahe_tile_lut(img, x0, y0, x1, y1, clip_limit))
+            tx = tx + 1
+        ty = ty + 1
+
+    tile_w_f: float = float(w) / float(gx)
+    tile_h_f: float = float(h) / float(gy)
+    out_mut: MutableImage = MutableImage.create(w, h, img.pixel_format(), Pixel.transparent(), img.limits)
+
+    py: int = 0
+    while py < h:
+        cy_f: float = (float(py) + 0.5) / tile_h_f - 0.5
+        ty0: int = int(nox.mathx.floor(cy_f))
+        wy: float = cy_f - float(ty0)
+        if ty0 < 0:
+            ty0 = 0
+            wy = 0.0
+        ty1: int = ty0 + 1
+        if ty1 >= gy:
+            ty1 = gy - 1
+            if ty0 >= gy - 1:
+                ty0 = gy - 1
+                wy = 0.0
+
+        px_x: int = 0
+        while px_x < w:
+            cx_f: float = (float(px_x) + 0.5) / tile_w_f - 0.5
+            tx0: int = int(nox.mathx.floor(cx_f))
+            wx: float = cx_f - float(tx0)
+            if tx0 < 0:
+                tx0 = 0
+                wx = 0.0
+            tx1: int = tx0 + 1
+            if tx1 >= gx:
+                tx1 = gx - 1
+                if tx0 >= gx - 1:
+                    tx0 = gx - 1
+                    wx = 0.0
+
+            px: Pixel = img.get_pixel(px_x, py)
+            lum: int = px.luma_srgb()
+
+            v00: float = float(luts[ty0 * gx + tx0][lum])
+            v10: float = float(luts[ty0 * gx + tx1][lum])
+            v01: float = float(luts[ty1 * gx + tx0][lum])
+            v11: float = float(luts[ty1 * gx + tx1][lum])
+
+            top_v: float = v00 * (1.0 - wx) + v10 * wx
+            bot_v: float = v01 * (1.0 - wx) + v11 * wx
+            new_lum: float = top_v * (1.0 - wy) + bot_v * wy
+
+            if img.pixel_format() == PixelFormat.GRAY8:
+                gv: int = clamp_u8(int(nox.mathx.floor(new_lum + 0.5)))
+                out_mut.set_pixel(px_x, py, Pixel.gray(gv))
+            else:
+                if lum == 0:
+                    gv2: int = clamp_u8(int(nox.mathx.floor(new_lum + 0.5)))
+                    out_mut.set_pixel(px_x, py, Pixel.rgba(gv2, gv2, gv2, px.a))
+                else:
+                    ratio: float = new_lum / float(lum)
+                    nr: int = clamp_u8(int(nox.mathx.floor(float(px.r) * ratio + 0.5)))
+                    ng: int = clamp_u8(int(nox.mathx.floor(float(px.g) * ratio + 0.5)))
+                    nb: int = clamp_u8(int(nox.mathx.floor(float(px.b) * ratio + 0.5)))
+                    out_mut.set_pixel(px_x, py, Pixel.rgba(nr, ng, nb, px.a))
+            px_x = px_x + 1
+        py = py + 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res
+
+def canny_edges(img: Image, sigma: float, low_threshold: float, high_threshold: float) -> Image:
+    """Detect crisp binary (0/255) edges via Gaussian smoothing, Sobel gradients, NMS, and hysteresis."""
+    require_finite_float(sigma, "sigma")
+    require_finite_float(low_threshold, "low_threshold")
+    require_finite_float(high_threshold, "high_threshold")
+    if sigma <= 0.0 or sigma > 16.0:
+        raise InvalidImageError("canny_edges sigma must be in range (0.0, 16.0]")
+    if low_threshold < 0.0 or high_threshold < low_threshold:
+        raise InvalidImageError("canny_edges requires 0.0 <= low_threshold <= high_threshold")
+
+    smoothed: Image = gaussian_blur(img, sigma, 0, BorderMode.CLAMP)
+    w: int = smoothed.width()
+    h: int = smoothed.height()
+    total: int = w * h
+
+    mag: list[float] = []
+    dir_bin: list[int] = []
+    i: int = 0
+    while i < total:
+        mag.append(0.0)
+        dir_bin.append(0)
+        i = i + 1
+
+    # Stage 2: Sobel gradients + quantized direction (0=horiz, 1=45deg, 2=vert, 3=135deg)
+    y: int = 0
+    while y < h:
+        ym1: int = y - 1
+        if ym1 < 0:
+            ym1 = 0
+        yp1: int = y + 1
+        if yp1 >= h:
+            yp1 = h - 1
+        x: int = 0
+        while x < w:
+            xm1: int = x - 1
+            if xm1 < 0:
+                xm1 = 0
+            xp1: int = x + 1
+            if xp1 >= w:
+                xp1 = w - 1
+
+            l00: float = float(smoothed.get_pixel(xm1, ym1).luma_srgb())
+            l10: float = float(smoothed.get_pixel(x, ym1).luma_srgb())
+            l20: float = float(smoothed.get_pixel(xp1, ym1).luma_srgb())
+            l01: float = float(smoothed.get_pixel(xm1, y).luma_srgb())
+            l21: float = float(smoothed.get_pixel(xp1, y).luma_srgb())
+            l02: float = float(smoothed.get_pixel(xm1, yp1).luma_srgb())
+            l12: float = float(smoothed.get_pixel(x, yp1).luma_srgb())
+            l22: float = float(smoothed.get_pixel(xp1, yp1).luma_srgb())
+
+            gx: float = l20 + 2.0 * l21 + l22 - (l00 + 2.0 * l01 + l02)
+            gy: float = l02 + 2.0 * l12 + l22 - (l00 + 2.0 * l10 + l20)
+
+            idx: int = y * w + x
+            mag[idx] = nox.mathx.sqrt(gx * gx + gy * gy)
+
+            ax: float = nox.mathx.abs(gx)
+            ay: float = nox.mathx.abs(gy)
+            # tan(22.5 deg) = 0.41421356, tan(67.5 deg) = 2.41421356
+            if ay <= ax * 0.41421356:
+                dir_bin[idx] = 0
+            elif ay >= ax * 2.41421356:
+                dir_bin[idx] = 2
+            elif gx * gy >= 0.0:
+                dir_bin[idx] = 1
+            else:
+                dir_bin[idx] = 3
+            x = x + 1
+        y = y + 1
+
+    # Stage 3 & 4: Non-Maximum Suppression + Double Threshold classification (0=none, 1=weak, 2=strong)
+    state: list[int] = []
+    qx: list[int] = []
+    qy: list[int] = []
+    i = 0
+    while i < total:
+        state.append(0)
+        i = i + 1
+
+    y = 1
+    while y + 1 < h:
+        x = 1
+        while x + 1 < w:
+            idx2: int = y * w + x
+            m_val: float = mag[idx2]
+            if m_val >= low_threshold:
+                d: int = dir_bin[idx2]
+                m1: float = 0.0
+                m2: float = 0.0
+                if d == 0:
+                    m1 = mag[y * w + (x - 1)]
+                    m2 = mag[y * w + (x + 1)]
+                elif d == 1:
+                    m1 = mag[(y - 1) * w + (x - 1)]
+                    m2 = mag[(y + 1) * w + (x + 1)]
+                elif d == 2:
+                    m1 = mag[(y - 1) * w + x]
+                    m2 = mag[(y + 1) * w + x]
+                else:
+                    m1 = mag[(y - 1) * w + (x + 1)]
+                    m2 = mag[(y + 1) * w + (x - 1)]
+
+                if m_val >= m1 and m_val >= m2:
+                    if m_val >= high_threshold:
+                        state[idx2] = 2
+                        qx.append(x)
+                        qy.append(y)
+                    else:
+                        state[idx2] = 1
+            x = x + 1
+        y = y + 1
+
+    # Stage 4b: Iterative 8-connected hysteresis tracking
+    head: int = 0
+    while head < len(qx):
+        cx: int = qx[head]
+        cy: int = qy[head]
+        head = head + 1
+        dy: int = -1
+        while dy <= 1:
+            ny: int = cy + dy
+            if ny >= 0 and ny < h:
+                dx: int = -1
+                while dx <= 1:
+                    nx: int = cx + dx
+                    if nx >= 0 and nx < w:
+                        nidx: int = ny * w + nx
+                        if state[nidx] == 1:
+                            state[nidx] = 2
+                            qx.append(nx)
+                            qy.append(ny)
+                    dx = dx + 1
+            dy = dy + 1
+
+    out_fmt: PixelFormat = PixelFormat.GRAY8
+    if img.pixel_format().has_alpha():
+        out_fmt = PixelFormat.RGBA8
+    out_mut: MutableImage = MutableImage.create(w, h, out_fmt, Pixel.transparent(), img.limits)
+
+    y = 0
+    while y < h:
+        x = 0
+        while x < w:
+            edge_v: int = 0
+            if state[y * w + x] == 2:
+                edge_v = 255
+            if out_fmt == PixelFormat.GRAY8:
+                out_mut.set_pixel(x, y, Pixel.gray(edge_v))
+            else:
+                out_mut.set_pixel(x, y, Pixel.rgba(edge_v, edge_v, edge_v, img.get_pixel(x, y).a))
+            x = x + 1
+        y = y + 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res

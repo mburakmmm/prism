@@ -9,9 +9,9 @@ Prism is a zero-dependency, statically typed, resource-bounded image processing 
 [![CI Matrix](https://github.com/mburakmmm/prism/actions/workflows/ci.yml/badge.svg)](https://github.com/mburakmmm/prism/actions/workflows/ci.yml)
 [![Release Gate](https://github.com/mburakmmm/prism/actions/workflows/release.yml/badge.svg)](https://github.com/mburakmmm/prism/actions/workflows/release.yml)
 [![Security Gates](https://github.com/mburakmmm/prism/actions/workflows/security.yml/badge.svg)](https://github.com/mburakmmm/prism/actions/workflows/security.yml)
-[![Version](https://img.shields.io/badge/version-v0.9.2-orange.svg)](nox.json)
+[![Version](https://img.shields.io/badge/version-v0.9.4-orange.svg)](nox.json)
 [![Platform Support](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows%20%7C%20Freestanding-blue.svg)](#-cross-platform--compatibility-matrix)
-[![Tests](https://img.shields.io/badge/tests-14%20suites%20%7C%2012%2C450%2B%20checks%20%28100%25%29-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-15%20suites%20%7C%2012%2C500%2B%20checks%20%28100%25%29-brightgreen.svg)](tests/)
 [![Compiler](https://img.shields.io/badge/noxc-2.2.38-purple.svg)](https://github.com/mburakmmm/nox-lang)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 

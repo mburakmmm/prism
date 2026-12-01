@@ -2,17 +2,17 @@
 
 > **Verified with:** `noxc 2.2.38` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host verified:** macOS arm64 (Apple Silicon) — LLVM and QBE backends  
-> **Date:** 2026-11-23  
-> **Active Release:** `v0.9.2` (Phases F0–F11 Complete)
+> **Date:** 2026-12-01  
+> **Active Release:** `v0.9.4` (Phases F0–F12 Complete)
 
-## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline & Streaming (`v0.9.2`)
+## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming & HDR (`v0.9.4`)
 
 | Capability | Status | Module | Backends Verified | Notes |
 |---|---|---|---|---|
 | Typed Error Hierarchy (`PrismError` + 13 subclasses) | **VERIFIED** | `core/errors.nox` | LLVM, QBE, Freestanding | Catchable by specific class or `PrismError` base |
 | 64-bit Checked Arithmetic (`checked_add/sub/mul/stride/buffer_size`) | **VERIFIED** | `core/limits.nox` | LLVM, QBE, Freestanding | Prevents signed `int` wrap-around before allocation |
 | Configurable `ResourceLimits` (`default`, `strict_server`, `constrained_wasm`) | **VERIFIED** | `core/limits.nox` | LLVM, QBE, Freestanding | Enforces width, height, pixels, decoded bytes, input/output/metadata budgets |
-| `PixelFormat` (`GRAY8`, `RGB8`, `RGBA8`) | **VERIFIED** | `core/pixel.nox` | LLVM, QBE, Freestanding | `GRAY16`, `RGB16`, `RGBA16`, `RGBAF32`, `INDEXED8` typed in enum; gated until F9/F12 |
+| `PixelFormat` (`GRAY8`, `RGB8`, `RGBA8`, `GRAY16`, `RGB16`, `RGBA16`, `RGBAF32`) | **VERIFIED** | `core/pixel.nox`, `core/hdr.nox` | LLVM, QBE, Freestanding | `Image16` (16-bit) & `ImageF32` (HDR float32 + exposure + Reinhard tonemap) verified |
 | `Image` (Immutable), `MutableImage`, `ImageView` (Zero-copy view) | **VERIFIED** | `core/image.nox` | LLVM, QBE, Freestanding | Snapshot isolation and parent storage lifetime preservation verified |
 | sRGB ↔ LinearSRGB, Straight ↔ Premultiplied Alpha & Linear Blending | **VERIFIED** | `core/color.nox` | LLVM, QBE, Freestanding | `convert_color_space`, `image_to_premultiplied`, `image_to_straight`, `blend_images_source_over` + ICC capability gating (`ColorProfileError`) |
 | Bounded EXIF Parser, Cyclic-IFD Guard, GPS/Serial Strip & ICC Carry | **VERIFIED** | `core/metadata.nox` | LLVM, QBE, Freestanding | `parse_exif_buffer`, `sanitize_exif_buffer`, `build_minimal_exif_orientation` |
@@ -27,11 +27,12 @@
 | Porter-Duff Modes, W3C Blend Modes, 8-Bit Masking & Multi-Layer Compositing | **VERIFIED** | `composite/alpha.nox`, `composite/blend.nox`, `composite/masks.nox`, `composite/layers.nox` | LLVM, QBE, Freestanding | `PorterDuffMode` (6 modes), `BlendMode` (7 modes), `apply_mask`, `masked_composite`, `paste_image`, `Layer`, `composite_layers` |
 | 2D Canvas, Shapes, Bezier Paths, Anti-Aliased Lines, Iterative Flood Fill & Embedded Bitmap Font | **VERIFIED** | `draw/canvas.nox`, `draw/rasterizer.nox`, `draw/shapes.nox`, `draw/paths.nox`, `draw/text.nox` | LLVM, QBE, Freestanding | `Canvas` clipping, `draw_line_aa`, iterative `flood_fill`, rect/rounded-rect/circle/ellipse/polygon/Bezier, 8x8 font `measure_text` & `draw_text` |
 | Pure-NOX Zlib (RFC 1950), DEFLATE (RFC 1951), CRC-32 & Adler-32 | **VERIFIED** | `codecs/deflate.nox` | LLVM, QBE, Freestanding | Stored (BTYPE 0), Fixed Huffman (BTYPE 1), Dynamic Huffman (BTYPE 2) + LZ77 compressor |
-| Pure-NOX 8-bit PNG Engine (`probe_png`, `decode_png`, `encode_png`) | **VERIFIED** | `codecs/png.nox` | LLVM, QBE | Color Types 0, 2, 3 (`PLTE`+`tRNS`), 4, 6; Scanline Filters 0–4; `eXIf`/`iCCP`/`tEXt` hygiene & autorotate |
+| Pure-NOX 8-bit & 16-bit PNG Engine (`probe_png`, `decode_png`, `decode_png16`, `encode_png`) | **VERIFIED** | `codecs/png.nox` | LLVM, QBE | Color Types 0, 2, 3 (`PLTE`+`tRNS`), 4, 6; 8-bit & 16-bit; Adam7 7-pass interlace; Scanline Filters 0–4; `eXIf`/`iCCP`/`tEXt` hygiene & autorotate |
 | Pure-NOX Header Probing & Opt-In C ABI Boundary (JPEG, WebP, TIFF) | **VERIFIED** | `codecs/jpeg_adapter.nox`, `codecs/webp_adapter.nox`, `codecs/tiff_adapter.nox`, `native/include/prism_native_abi.h` | LLVM, QBE, Freestanding | Pure-NOX `probe_jpeg`/`probe_webp`/`probe_tiff`, option/limit validation & `CodecUnavailableError` fallback when native backends are disabled |
 | Animation Timeline & Pure-NOX GIF87a/GIF89a LZW Engine | **VERIFIED** | `animation/frame.nox`, `animation/timeline.nox`, `animation/gif.nox`, `codecs/gif.nox` | LLVM, QBE, Freestanding | `Frame`, `Animation`, `Timeline.render_frames()`, disposal `0..3`, transparency, `NETSCAPE2.0` loop, LZW encode/decode, `max_frames` & budget checks |
 | Pipeline DAG, Algebraic Planner, Halo-Aware Tiling & LRU Cache | **VERIFIED** | `pipeline/nodes.nox`, `pipeline/graph.nox`, `pipeline/planner.nox`, `pipeline/tiles.nox`, `pipeline/cache.nox`, `pipeline/executor.nox` | LLVM, QBE, Freestanding | `PipelineGraph`, `optimize_pipeline`, `execute_tiled_node`, `PlanCache` (`max_bytes` LRU), 1,000 random pipeline equivalence verified |
 | Windowed Scanline Streaming, Confined SpillManager & Parallel Spawn Batch/Tiles | **VERIFIED** | `pipeline/streaming.nox`, `pipeline/parallel.nox` | LLVM, QBE (`--strict-spawn-shared`) | `StreamImageReader`/`StreamImageWriter` (`with` protocol, atomic commit), `SpillManager` (`max_temp_bytes`), `execute_tiled_node_parallel`, `BatchProcessor` (`FAIL_FAST`/`COLLECT_ERRORS`) |
+| Median-Cut Quantization, Dithering, CLAHE & Canny Edge Detection | **VERIFIED** | `filters/quantize.nox`, `filters/advanced.nox` | LLVM, QBE, Freestanding | `build_median_cut_palette`, `quantize_image` (`NONE`/`FLOYD_STEINBERG`/`ORDERED_BAYER4`), `clahe`, `canny_edges` |
 
 ## 2. Codec Support Matrix (`v0.8.5`)
 
@@ -50,9 +51,9 @@
 
 | Target / Profile | Core, Transform, Metadata & DEFLATE Kernels | File I/O (`PPM`/`PGM`/`BMP`/`PNG`/`GIF`) | Concurrency (`spawn`) | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 14 test suites passed (`noxc 2.2.38`) |
-| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 14 test suites passed (`noxc 2.2.38`) |
-| **Freestanding (`--profile freestanding`)** | **VERIFIED** (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/*`, `codecs/deflate.nox`, `codecs/sniff.nox`, `codecs/registry.nox`, `codecs/*_adapter.nox`, `codecs/gif.nox`) | N/A (No OS FS) | N/A | 49 pure modules pass freestanding type-check |
+| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 15 test suites passed (`noxc 2.2.38`) |
+| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 15 test suites passed (`noxc 2.2.38`) |
+| **Freestanding (`--profile freestanding`)** | **VERIFIED** (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/*`, `codecs/deflate.nox`, `codecs/sniff.nox`, `codecs/registry.nox`, `codecs/*_adapter.nox`, `codecs/gif.nox`) | N/A (No OS FS) | N/A | 52 pure modules pass freestanding type-check |
 | **Linux x64 / arm64** | CI Configured | CI Configured | CI Configured | `NOT VERIFIED` locally (workflow in `.github/workflows/ci.yml`) |
 | **Windows x64** | CI Configured | CI Configured | CI Configured | `NOT VERIFIED` locally (workflow in `.github/workflows/ci.yml`) |
 | **WASM (`wasm32-wasi` / `wasm32-freestanding`)** | Planned (F14) | WASI/VFS only | Mode-dependent | Planned for Phase F14 (`v0.9.8`) |

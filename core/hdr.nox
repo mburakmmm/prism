@@ -1,0 +1,498 @@
+import nox.mathx
+from nox.buffer import Buffer
+from core.color import clamp_u8, linear_to_srgb_channel, srgb_to_linear_channel
+from core.errors import DimensionError, InvalidImageError, UnsupportedPixelFormatError
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits, checked_mul
+from core.metadata import ImageMetadata
+from core.pixel import AlphaMode, ColorSpace, Pixel, PixelFormat
+from transforms.resample import require_finite_float
+
+__all__: list[str] = ["Pixel16", "PixelF32", "Image16", "ImageF32"]
+
+def _clamp_u16(v: int) -> int:
+    if v < 0:
+        return 0
+    if v > 65535:
+        return 65535
+    return v
+
+def _clamp01(v: float) -> float:
+    if v < 0.0:
+        return 0.0
+    if v > 1.0:
+        return 1.0
+    return v
+
+def _validate_u16(v: int, label: str) -> int:
+    if v < 0 or v > 65535:
+        raise InvalidImageError("16-bit channel " + label + " out of [0, 65535]: " + str(v))
+    return v
+
+def _srgb_unit_to_linear(u: float) -> float:
+    c: float = _clamp01(u)
+    if c <= 0.04045:
+        return c / 12.92
+    return nox.mathx.pow((c + 0.055) / 1.055, 2.4)
+
+def _linear_to_srgb_unit(v: float) -> float:
+    c: float = _clamp01(v)
+    if c <= 0.0031308:
+        return c * 12.92
+    return 1.055 * nox.mathx.pow(c, 1.0 / 2.4) - 0.055
+
+class Pixel16:
+    """16-bit unsigned RGBA pixel value (channels in [0, 65535])."""
+
+    r: int
+    g: int
+    b: int
+    a: int
+
+    def __init__(self, r: int, g: int, b: int, a: int) -> None:
+        self.r = _validate_u16(r, "r")
+        self.g = _validate_u16(g, "g")
+        self.b = _validate_u16(b, "b")
+        self.a = _validate_u16(a, "a")
+
+    @staticmethod
+    def rgba(r: int, g: int, b: int, a: int) -> Pixel16:
+        return Pixel16(r, g, b, a)
+
+    @staticmethod
+    def rgb(r: int, g: int, b: int) -> Pixel16:
+        return Pixel16(r, g, b, 65535)
+
+    @staticmethod
+    def gray(v: int) -> Pixel16:
+        c: int = _validate_u16(v, "gray")
+        return Pixel16(c, c, c, 65535)
+
+    @staticmethod
+    def from_pixel8(px: Pixel) -> Pixel16:
+        return Pixel16(px.r * 257, px.g * 257, px.b * 257, px.a * 257)
+
+    @staticmethod
+    def black() -> Pixel16:
+        return Pixel16(0, 0, 0, 65535)
+
+    @staticmethod
+    def white() -> Pixel16:
+        return Pixel16(65535, 65535, 65535, 65535)
+
+    @staticmethod
+    def transparent() -> Pixel16:
+        return Pixel16(0, 0, 0, 0)
+
+    def to_pixel8(self) -> Pixel:
+        r8: int = (self.r * 255 + 32767) // 65535
+        g8: int = (self.g * 255 + 32767) // 65535
+        b8: int = (self.b * 255 + 32767) // 65535
+        a8: int = (self.a * 255 + 32767) // 65535
+        return Pixel.rgba(r8, g8, b8, a8)
+
+    def equals(self, other: Pixel16) -> bool:
+        return self.r == other.r and self.g == other.g and self.b == other.b and self.a == other.a
+
+class PixelF32:
+    """32-bit floating-point RGBA pixel value (HDR values >= 0.0 supported)."""
+
+    r: float
+    g: float
+    b: float
+    a: float
+
+    def __init__(self, r: float, g: float, b: float, a: float) -> None:
+        require_finite_float(r, "r")
+        require_finite_float(g, "g")
+        require_finite_float(b, "b")
+        require_finite_float(a, "a")
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+
+    @staticmethod
+    def rgba(r: float, g: float, b: float, a: float) -> PixelF32:
+        return PixelF32(r, g, b, a)
+
+    @staticmethod
+    def from_pixel8(px: Pixel) -> PixelF32:
+        return PixelF32(float(px.r) / 255.0, float(px.g) / 255.0, float(px.b) / 255.0, float(px.a) / 255.0)
+
+    @staticmethod
+    def from_pixel16(px16: Pixel16) -> PixelF32:
+        return PixelF32(float(px16.r) / 65535.0, float(px16.g) / 65535.0, float(px16.b) / 65535.0, float(px16.a) / 65535.0)
+
+    def to_pixel8(self) -> Pixel:
+        r8: int = clamp_u8(int(nox.mathx.floor(_clamp01(self.r) * 255.0 + 0.5)))
+        g8: int = clamp_u8(int(nox.mathx.floor(_clamp01(self.g) * 255.0 + 0.5)))
+        b8: int = clamp_u8(int(nox.mathx.floor(_clamp01(self.b) * 255.0 + 0.5)))
+        a8: int = clamp_u8(int(nox.mathx.floor(_clamp01(self.a) * 255.0 + 0.5)))
+        return Pixel.rgba(r8, g8, b8, a8)
+
+    def to_pixel16(self) -> Pixel16:
+        r16: int = _clamp_u16(int(nox.mathx.floor(_clamp01(self.r) * 65535.0 + 0.5)))
+        g16: int = _clamp_u16(int(nox.mathx.floor(_clamp01(self.g) * 65535.0 + 0.5)))
+        b16: int = _clamp_u16(int(nox.mathx.floor(_clamp01(self.b) * 65535.0 + 0.5)))
+        a16: int = _clamp_u16(int(nox.mathx.floor(_clamp01(self.a) * 65535.0 + 0.5)))
+        return Pixel16.rgba(r16, g16, b16, a16)
+
+    def equals_approx(self, other: PixelF32, eps: float) -> bool:
+        return nox.mathx.abs(self.r - other.r) <= eps and nox.mathx.abs(self.g - other.g) <= eps and nox.mathx.abs(self.b - other.b) <= eps and nox.mathx.abs(self.a - other.a) <= eps
+
+def _require_fmt16(fmt: PixelFormat) -> None:
+    if fmt != PixelFormat.GRAY16 and fmt != PixelFormat.RGB16 and fmt != PixelFormat.RGBA16:
+        raise UnsupportedPixelFormatError("Image16 requires GRAY16, RGB16, or RGBA16 (got " + fmt.name() + ")")
+
+def _write_u16_be_buf(buf: Buffer, off: int, val: int) -> None:
+    buf.set(off, u8(val >> 8 & 255))
+    buf.set(off + 1, u8(val & 255))
+
+def _read_u16_be_buf(buf: Buffer, off: int) -> int:
+    return int(buf.get(off)) << 8 | int(buf.get(off + 1))
+
+class Image16:
+    """16-bit per channel raster image backed by a big-endian u16 Buffer."""
+
+    width: int
+    height: int
+    pixel_format: PixelFormat
+    data: Buffer
+    color_space: ColorSpace
+    alpha_mode: AlphaMode
+    metadata: ImageMetadata
+    limits: ResourceLimits
+
+    def __init__(self, width: int, height: int, fmt: PixelFormat, data: Buffer, cs: ColorSpace, alpha: AlphaMode, meta: ImageMetadata, lim: ResourceLimits) -> None:
+        _require_fmt16(fmt)
+        req_bytes: int = lim.validate_dimensions(width, height, fmt.bytes_per_pixel())
+        if data.len() < req_bytes:
+            raise InvalidImageError("Image16 buffer shorter than required " + str(req_bytes))
+        self.width = width
+        self.height = height
+        self.pixel_format = fmt
+        self.data = data
+        self.color_space = cs
+        self.alpha_mode = alpha
+        self.metadata = meta
+        self.limits = lim
+
+    @staticmethod
+    def create(width: int, height: int, fmt: PixelFormat, fill: Pixel16, lim: ResourceLimits) -> Image16:
+        _require_fmt16(fmt)
+        bpp: int = fmt.bytes_per_pixel()
+        total_bytes: int = lim.validate_dimensions(width, height, bpp)
+        buf: Buffer = Buffer(total_bytes)
+        alpha: AlphaMode = AlphaMode.OPAQUE
+        if fmt == PixelFormat.RGBA16:
+            alpha = AlphaMode.STRAIGHT
+
+        img16: Image16 = Image16(width, height, fmt, buf, ColorSpace.SRGB, alpha, ImageMetadata.default(), lim)
+        y: int = 0
+        while y < height:
+            x: int = 0
+            while x < width:
+                img16.set_pixel(x, y, fill)
+                x = x + 1
+            y = y + 1
+        return img16
+
+    @staticmethod
+    def from_image8(img: Image) -> Image16:
+        w: int = img.width()
+        h: int = img.height()
+        fmt8: PixelFormat = img.pixel_format()
+        fmt16: PixelFormat = PixelFormat.RGBA16
+        if fmt8 == PixelFormat.GRAY8:
+            fmt16 = PixelFormat.GRAY16
+        elif fmt8 == PixelFormat.RGB8:
+            fmt16 = PixelFormat.RGB16
+
+        out: Image16 = Image16.create(w, h, fmt16, Pixel16.transparent(), img.limits)
+        out.color_space = img.color_space
+        out.alpha_mode = img.alpha_mode
+        out.metadata = img.metadata.clone()
+        y: int = 0
+        while y < h:
+            x: int = 0
+            while x < w:
+                out.set_pixel(x, y, Pixel16.from_pixel8(img.get_pixel(x, y)))
+                x = x + 1
+            y = y + 1
+        return out
+
+    def get_pixel(self, x: int, y: int) -> Pixel16:
+        if x < 0 or x >= self.width or y < 0 or y >= self.height:
+            raise DimensionError("Image16 pixel coordinates out of bounds")
+        bpp: int = self.pixel_format.bytes_per_pixel()
+        off: int = (y * self.width + x) * bpp
+        if self.pixel_format == PixelFormat.GRAY16:
+            g: int = _read_u16_be_buf(self.data, off)
+            return Pixel16.gray(g)
+        r: int = _read_u16_be_buf(self.data, off)
+        g2: int = _read_u16_be_buf(self.data, off + 2)
+        b: int = _read_u16_be_buf(self.data, off + 4)
+        if self.pixel_format == PixelFormat.RGB16:
+            return Pixel16.rgb(r, g2, b)
+        a: int = _read_u16_be_buf(self.data, off + 6)
+        return Pixel16.rgba(r, g2, b, a)
+
+    def set_pixel(self, x: int, y: int, px16: Pixel16) -> None:
+        if x < 0 or x >= self.width or y < 0 or y >= self.height:
+            raise DimensionError("Image16 pixel coordinates out of bounds")
+        bpp: int = self.pixel_format.bytes_per_pixel()
+        off: int = (y * self.width + x) * bpp
+        if self.pixel_format == PixelFormat.GRAY16:
+            _write_u16_be_buf(self.data, off, px16.r)
+        elif self.pixel_format == PixelFormat.RGB16:
+            _write_u16_be_buf(self.data, off, px16.r)
+            _write_u16_be_buf(self.data, off + 2, px16.g)
+            _write_u16_be_buf(self.data, off + 4, px16.b)
+        else:
+            _write_u16_be_buf(self.data, off, px16.r)
+            _write_u16_be_buf(self.data, off + 2, px16.g)
+            _write_u16_be_buf(self.data, off + 4, px16.b)
+            _write_u16_be_buf(self.data, off + 6, px16.a)
+
+    def to_image8(self) -> Image:
+        fmt8: PixelFormat = PixelFormat.RGBA8
+        if self.pixel_format == PixelFormat.GRAY16:
+            fmt8 = PixelFormat.GRAY8
+        elif self.pixel_format == PixelFormat.RGB16:
+            fmt8 = PixelFormat.RGB8
+        mut8: MutableImage = MutableImage.create(self.width, self.height, fmt8, Pixel.transparent(), self.limits)
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                mut8.set_pixel(x, y, self.get_pixel(x, y).to_pixel8())
+                x = x + 1
+            y = y + 1
+        res: Image = mut8.to_image()
+        res.color_space = self.color_space
+        res.alpha_mode = self.alpha_mode
+        res.metadata = self.metadata.clone()
+        return res
+
+    def scale_exposure(self, factor: float) -> Image16:
+        require_finite_float(factor, "factor")
+        if factor < 0.0:
+            raise InvalidImageError("scale_exposure factor must be non-negative")
+        out: Image16 = Image16.create(self.width, self.height, self.pixel_format, Pixel16.transparent(), self.limits)
+        out.color_space = self.color_space
+        out.alpha_mode = self.alpha_mode
+        out.metadata = self.metadata.clone()
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                px: Pixel16 = self.get_pixel(x, y)
+                nr: int = _clamp_u16(int(nox.mathx.floor(float(px.r) * factor + 0.5)))
+                ng: int = _clamp_u16(int(nox.mathx.floor(float(px.g) * factor + 0.5)))
+                nb: int = _clamp_u16(int(nox.mathx.floor(float(px.b) * factor + 0.5)))
+                out.set_pixel(x, y, Pixel16.rgba(nr, ng, nb, px.a))
+                x = x + 1
+            y = y + 1
+        return out
+
+    def pixel_equals(self, other: Image16) -> bool:
+        if self.width != other.width or self.height != other.height or self.pixel_format != other.pixel_format:
+            return False
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                if not self.get_pixel(x, y).equals(other.get_pixel(x, y)):
+                    return False
+                x = x + 1
+            y = y + 1
+        return True
+
+class ImageF32:
+    """32-bit floating-point RGBA surface (`RGBAF32`) for linear HDR processing and tone mapping."""
+
+    width: int
+    height: int
+    r_ch: list[float]
+    g_ch: list[float]
+    b_ch: list[float]
+    a_ch: list[float]
+    color_space: ColorSpace
+    metadata: ImageMetadata
+    limits: ResourceLimits
+
+    def __init__(self, width: int, height: int, r_ch: list[float], g_ch: list[float], b_ch: list[float], a_ch: list[float], cs: ColorSpace, meta: ImageMetadata, lim: ResourceLimits) -> None:
+        lim.validate_dimensions(width, height, 16)
+        n: int = checked_mul(width, height)
+        if len(r_ch) != n or len(g_ch) != n or len(b_ch) != n or len(a_ch) != n:
+            raise InvalidImageError("ImageF32 channel array length mismatch")
+        self.width = width
+        self.height = height
+        self.r_ch = r_ch
+        self.g_ch = g_ch
+        self.b_ch = b_ch
+        self.a_ch = a_ch
+        self.color_space = cs
+        self.metadata = meta
+        self.limits = lim
+
+    @staticmethod
+    def create(width: int, height: int, fill: PixelF32, lim: ResourceLimits) -> ImageF32:
+        lim.validate_dimensions(width, height, 16)
+        n: int = checked_mul(width, height)
+        rc: list[float] = []
+        gc: list[float] = []
+        bc: list[float] = []
+        ac: list[float] = []
+        i: int = 0
+        while i < n:
+            rc.append(fill.r)
+            gc.append(fill.g)
+            bc.append(fill.b)
+            ac.append(fill.a)
+            i = i + 1
+        return ImageF32(width, height, rc, gc, bc, ac, ColorSpace.LINEAR_SRGB, ImageMetadata.default(), lim)
+
+    @staticmethod
+    def from_image8(img: Image, linearize: bool) -> ImageF32:
+        w: int = img.width()
+        h: int = img.height()
+        out: ImageF32 = ImageF32.create(w, h, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), img.limits)
+        if not linearize:
+            out.color_space = img.color_space
+        out.metadata = img.metadata.clone()
+        y: int = 0
+        while y < h:
+            x: int = 0
+            while x < w:
+                px: Pixel = img.get_pixel(x, y)
+                if linearize:
+                    out.set_pixel(x, y, PixelF32.rgba(srgb_to_linear_channel(px.r), srgb_to_linear_channel(px.g), srgb_to_linear_channel(px.b), float(px.a) / 255.0))
+                else:
+                    out.set_pixel(x, y, PixelF32.from_pixel8(px))
+                x = x + 1
+            y = y + 1
+        return out
+
+    @staticmethod
+    def from_image16(img16: Image16, linearize: bool) -> ImageF32:
+        w: int = img16.width
+        h: int = img16.height
+        out: ImageF32 = ImageF32.create(w, h, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), img16.limits)
+        if not linearize:
+            out.color_space = img16.color_space
+        out.metadata = img16.metadata.clone()
+        y: int = 0
+        while y < h:
+            x: int = 0
+            while x < w:
+                px16: Pixel16 = img16.get_pixel(x, y)
+                pf: PixelF32 = PixelF32.from_pixel16(px16)
+                if linearize:
+                    out.set_pixel(x, y, PixelF32.rgba(_srgb_unit_to_linear(pf.r), _srgb_unit_to_linear(pf.g), _srgb_unit_to_linear(pf.b), pf.a))
+                else:
+                    out.set_pixel(x, y, pf)
+                x = x + 1
+            y = y + 1
+        return out
+
+    def get_pixel(self, x: int, y: int) -> PixelF32:
+        if x < 0 or x >= self.width or y < 0 or y >= self.height:
+            raise DimensionError("ImageF32 pixel coordinates out of bounds")
+        idx: int = y * self.width + x
+        return PixelF32.rgba(self.r_ch[idx], self.g_ch[idx], self.b_ch[idx], self.a_ch[idx])
+
+    def set_pixel(self, x: int, y: int, px: PixelF32) -> None:
+        if x < 0 or x >= self.width or y < 0 or y >= self.height:
+            raise DimensionError("ImageF32 pixel coordinates out of bounds")
+        idx: int = y * self.width + x
+        self.r_ch[idx] = px.r
+        self.g_ch[idx] = px.g
+        self.b_ch[idx] = px.b
+        self.a_ch[idx] = px.a
+
+    def to_image8(self, encode_srgb: bool) -> Image:
+        mut8: MutableImage = MutableImage.create(self.width, self.height, PixelFormat.RGBA8, Pixel.transparent(), self.limits)
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                pf: PixelF32 = self.get_pixel(x, y)
+                if encode_srgb:
+                    r8: int = linear_to_srgb_channel(_clamp01(pf.r))
+                    g8: int = linear_to_srgb_channel(_clamp01(pf.g))
+                    b8: int = linear_to_srgb_channel(_clamp01(pf.b))
+                    a8: int = clamp_u8(int(nox.mathx.floor(_clamp01(pf.a) * 255.0 + 0.5)))
+                    mut8.set_pixel(x, y, Pixel.rgba(r8, g8, b8, a8))
+                else:
+                    mut8.set_pixel(x, y, pf.to_pixel8())
+                x = x + 1
+            y = y + 1
+        res: Image = mut8.to_image()
+        if encode_srgb:
+            res.color_space = ColorSpace.SRGB
+        else:
+            res.color_space = self.color_space
+        res.metadata = self.metadata.clone()
+        return res
+
+    def to_image16(self, encode_srgb: bool) -> Image16:
+        out16: Image16 = Image16.create(self.width, self.height, PixelFormat.RGBA16, Pixel16.transparent(), self.limits)
+        if encode_srgb:
+            out16.color_space = ColorSpace.SRGB
+        else:
+            out16.color_space = self.color_space
+        out16.metadata = self.metadata.clone()
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                pf: PixelF32 = self.get_pixel(x, y)
+                if encode_srgb:
+                    enc_pf: PixelF32 = PixelF32.rgba(_linear_to_srgb_unit(pf.r), _linear_to_srgb_unit(pf.g), _linear_to_srgb_unit(pf.b), pf.a)
+                    out16.set_pixel(x, y, enc_pf.to_pixel16())
+                else:
+                    out16.set_pixel(x, y, pf.to_pixel16())
+                x = x + 1
+            y = y + 1
+        return out16
+
+    def apply_exposure(self, ev: float) -> ImageF32:
+        require_finite_float(ev, "ev")
+        gain: float = nox.mathx.pow(2.0, ev)
+        out: ImageF32 = ImageF32.create(self.width, self.height, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), self.limits)
+        out.color_space = self.color_space
+        out.metadata = self.metadata.clone()
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                pf: PixelF32 = self.get_pixel(x, y)
+                out.set_pixel(x, y, PixelF32.rgba(pf.r * gain, pf.g * gain, pf.b * gain, pf.a))
+                x = x + 1
+            y = y + 1
+        return out
+
+    def tonemap_reinhard(self) -> ImageF32:
+        out: ImageF32 = ImageF32.create(self.width, self.height, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), self.limits)
+        out.color_space = self.color_space
+        out.metadata = self.metadata.clone()
+        y: int = 0
+        while y < self.height:
+            x: int = 0
+            while x < self.width:
+                pf: PixelF32 = self.get_pixel(x, y)
+                rr: float = 0.0
+                gg: float = 0.0
+                bb: float = 0.0
+                if pf.r > 0.0:
+                    rr = pf.r / (1.0 + pf.r)
+                if pf.g > 0.0:
+                    gg = pf.g / (1.0 + pf.g)
+                if pf.b > 0.0:
+                    bb = pf.b / (1.0 + pf.b)
+                out.set_pixel(x, y, PixelF32.rgba(rr, gg, bb, pf.a))
+                x = x + 1
+            y = y + 1
+        return out

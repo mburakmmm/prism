@@ -2,6 +2,16 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`0.x` experimental phase gates leading to `1.0.0`).
 
+## [0.9.4] — 2026-12-01 (Phase F12 High Bit-Depth HDR, 16-bit & Adam7 PNG, Quantization, CLAHE & Canny)
+
+### Added
+
+- `core/hdr.nox`: `Pixel16`, `PixelF32`, `Image16` (`GRAY16`, `RGB16`, `RGBA16` 16-bit unsigned channels), and `ImageF32` (`RGBAF32` 32-bit float channels) with exact 8↔16↔f32 sRGB/linear conversions, exposure (`scale_exposure`, `apply_exposure`), and Reinhard tonemapping (`tonemap_reinhard`).
+- `codecs/png.nox`: 16-bit PNG (`bit_depth=16`, color types 0/2/4/6, 16-bit `tRNS`) via `decode_png16` and Adam7 7-pass interlaced PNG (`interlace_method=1`) decoding across both 8-bit and 16-bit streams.
+- `filters/quantize.nox`: Median-Cut palette builder (`build_median_cut_palette`) and color quantization (`quantize_with_palette`, `quantize_image`) supporting `DitherMode.NONE`, `DitherMode.FLOYD_STEINBERG`, and `DitherMode.ORDERED_BAYER4`.
+- `filters/advanced.nox`: Tile-interpolated Contrast Limited Adaptive Histogram Equalization (`clahe`) and full 4-stage Canny edge detector (`canny_edges`: Gaussian smoothing, Sobel gradients, non-maximum suppression, hysteresis thresholding).
+- `tests/unit/advanced_pro_test.nox` & `tests/codecs/png_test.nox`: Comprehensive HDR, 16-bit/Adam7 PNG, Median-Cut/dithering, CLAHE, and Canny unit/golden tests verified on LLVM, QBE, and `--profile freestanding`.
+
 ## [0.9.2] — 2026-11-23 (Phase F11 Streaming Scanline I/O, Bounded Disk Spill & Parallel Batch/Tile Execution)
 
 ### Added

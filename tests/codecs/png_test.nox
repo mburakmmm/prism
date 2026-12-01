@@ -223,23 +223,35 @@ def test_png_security_and_negative_cases() -> None:
         c_crc = True
     nox.test.assert_true(c_crc, "corrupted PNG chunk CRC-32 rejected")
 
-    # 2. 16-bit PNG raises UnsupportedPixelFormatError in 8-bit core
-    png16: Buffer = _build_custom_png(1, 1, 16, 2, 0, [], [], [0, 255, 0, 0, 0, 0, 0], False)
+    # 2. 16-bit RGB PNG (Color Type 2, bit_depth=16) decodes cleanly to 8-bit rounded RGB8
+    png16: Buffer = _build_custom_png(1, 1, 16, 2, 0, [], [], [0, 255, 255, 128, 0, 0, 0], False)
+    dec16_8: Image = decode_png(png16, DecodeOptions.default())
+    nox.test.assert_true(dec16_8.get_pixel(0, 0).equals(Pixel.rgb(255, 128, 0)), "16-bit PNG decodes via decode_png")
+
+    # 2b. Indexed palette (Color Type 3) with bit_depth=16 is always invalid per PNG spec
+    bad_pal16: Buffer = _build_custom_png(1, 1, 16, 3, 0, [0, 0, 0], [], [0, 0, 0], False)
     c_16: bool = False
     try:
-        decode_png(png16, DecodeOptions.default())
-    except UnsupportedPixelFormatError:
+        decode_png(bad_pal16, DecodeOptions.default())
+    except CorruptDataError:
         c_16 = True
-    nox.test.assert_true(c_16, "16-bit PNG raises UnsupportedPixelFormatError")
+    nox.test.assert_true(c_16, "Color Type 3 with bit_depth=16 rejected")
 
-    # 3. Adam7 interlaced PNG (interlace=1) raises UnsupportedFormatError
-    png_adam7: Buffer = _build_custom_png(2, 2, 8, 0, 1, [], [], [0, 1, 2, 0, 3, 4], False)
+    # 3. Adam7 interlaced PNG (interlace=1) decodes cleanly, while invalid interlace=2 is rejected
+    png_adam7: Buffer = _build_custom_png(2, 2, 8, 0, 1, [], [], [0, 10, 0, 20, 0, 30, 40], False)
+    dec_adam7: Image = decode_png(png_adam7, DecodeOptions.default())
+    nox.test.assert_eq_int(dec_adam7.get_pixel(0, 0).r, 10, "Adam7 pass 1 (0,0)")
+    nox.test.assert_eq_int(dec_adam7.get_pixel(1, 0).r, 20, "Adam7 pass 4 (1,0)")
+    nox.test.assert_eq_int(dec_adam7.get_pixel(0, 1).r, 30, "Adam7 pass 7 (0,1)")
+    nox.test.assert_eq_int(dec_adam7.get_pixel(1, 1).r, 40, "Adam7 pass 7 (1,1)")
+
+    png_bad_interlace: Buffer = _build_custom_png(2, 2, 8, 0, 2, [], [], [0, 1, 2, 0, 3, 4], False)
     c_adam7: bool = False
     try:
-        decode_png(png_adam7, DecodeOptions.default())
-    except UnsupportedFormatError:
+        decode_png(png_bad_interlace, DecodeOptions.default())
+    except CorruptDataError:
         c_adam7 = True
-    nox.test.assert_true(c_adam7, "Adam7 interlaced PNG raises UnsupportedFormatError")
+    nox.test.assert_true(c_adam7, "invalid PNG interlace=2 rejected")
 
     # 4. Invalid scanline filter type (filter = 9)
     bad_filt_png: Buffer = _build_custom_png(2, 1, 8, 0, 0, [], [], [9, 10, 20], False)

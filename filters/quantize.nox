@@ -1,0 +1,317 @@
+import nox.mathx
+from core.color import clamp_u8
+from core.errors import DimensionError, InvalidImageError
+from core.image import Image, MutableImage
+from core.pixel import Pixel, PixelFormat
+
+__all__: list[str] = ["DitherMode", "build_median_cut_palette", "quantize_with_palette", "quantize_image"]
+
+enum DitherMode:
+    NONE
+    FLOYD_STEINBERG
+    ORDERED_BAYER4
+
+    def name(self) -> str:
+        match self:
+            case DitherMode.NONE:
+                return "NONE"
+            case DitherMode.FLOYD_STEINBERG:
+                return "FLOYD_STEINBERG"
+            case DitherMode.ORDERED_BAYER4:
+                return "ORDERED_BAYER4"
+
+class _ColorBucket:
+    indices: list[int]
+
+    def __init__(self, indices: list[int]) -> None:
+        self.indices = indices
+
+def _bucket_range_and_channel(indices: list[int], rs: list[int], gs: list[int], bs: list[int]) -> list[int]:
+    # Returns [max_range, best_channel (0=R, 1=G, 2=B)]
+    if len(indices) == 0:
+        return [0, 0]
+    min_r: int = 255
+    max_r: int = 0
+    min_g: int = 255
+    max_g: int = 0
+    min_b: int = 255
+    max_b: int = 0
+    i: int = 0
+    while i < len(indices):
+        idx: int = indices[i]
+        rv: int = rs[idx]
+        gv: int = gs[idx]
+        bv: int = bs[idx]
+        if rv < min_r:
+            min_r = rv
+        if rv > max_r:
+            max_r = rv
+        if gv < min_g:
+            min_g = gv
+        if gv > max_g:
+            max_g = gv
+        if bv < min_b:
+            min_b = bv
+        if bv > max_b:
+            max_b = bv
+        i = i + 1
+
+    rr: int = max_r - min_r
+    gr: int = max_g - min_g
+    br: int = max_b - min_b
+    if rr >= gr and rr >= br:
+        return [rr, 0]
+    if gr >= rr and gr >= br:
+        return [gr, 1]
+    return [br, 2]
+
+def _sort_bucket_by_channel(indices: list[int], ch_vals: list[int]) -> None:
+    # Counting-sort indices by 8-bit channel value in O(N + 256)
+    counts: list[int] = []
+    c: int = 0
+    while c < 256:
+        counts.append(0)
+        c = c + 1
+    i: int = 0
+    n: int = len(indices)
+    while i < n:
+        v: int = ch_vals[indices[i]]
+        counts[v] = counts[v] + 1
+        i = i + 1
+
+    offsets: list[int] = []
+    acc: int = 0
+    c = 0
+    while c < 256:
+        offsets.append(acc)
+        acc = acc + counts[c]
+        c = c + 1
+
+    sorted_idx: list[int] = []
+    i = 0
+    while i < n:
+        sorted_idx.append(0)
+        i = i + 1
+
+    i = 0
+    while i < n:
+        orig: int = indices[i]
+        v2: int = ch_vals[orig]
+        pos: int = offsets[v2]
+        sorted_idx[pos] = orig
+        offsets[v2] = pos + 1
+        i = i + 1
+
+    i = 0
+    while i < n:
+        indices[i] = sorted_idx[i]
+        i = i + 1
+
+def build_median_cut_palette(img: Image, max_colors: int) -> list[Pixel]:
+    """Generate a representative RGB palette of up to `max_colors` (2..256) using Median Cut."""
+    if max_colors < 2 or max_colors > 256:
+        raise DimensionError("build_median_cut_palette max_colors must be in range [2, 256]")
+
+    w: int = img.width()
+    h: int = img.height()
+    rs: list[int] = []
+    gs: list[int] = []
+    bs: list[int] = []
+    all_idx: list[int] = []
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            px: Pixel = img.get_pixel(x, y)
+            if px.a > 0:
+                all_idx.append(len(rs))
+                rs.append(px.r)
+                gs.append(px.g)
+                bs.append(px.b)
+            x = x + 1
+        y = y + 1
+
+    if len(all_idx) == 0:
+        return [Pixel.black()]
+
+    buckets: list[_ColorBucket] = [_ColorBucket(all_idx)]
+    while len(buckets) < max_colors:
+        best_b: int = -1
+        best_range: int = 0
+        best_ch: int = 0
+        bi: int = 0
+        while bi < len(buckets):
+            b_ind: list[int] = buckets[bi].indices
+            if len(b_ind) >= 2:
+                info: list[int] = _bucket_range_and_channel(b_ind, rs, gs, bs)
+                if info[0] > best_range:
+                    best_range = info[0]
+                    best_ch = info[1]
+                    best_b = bi
+            bi = bi + 1
+
+        if best_b < 0 or best_range == 0:
+            break
+
+        target: list[int] = buckets[best_b].indices
+        if best_ch == 0:
+            _sort_bucket_by_channel(target, rs)
+        elif best_ch == 1:
+            _sort_bucket_by_channel(target, gs)
+        else:
+            _sort_bucket_by_channel(target, bs)
+
+        mid: int = len(target) // 2
+        left_idx: list[int] = []
+        right_idx: list[int] = []
+        k: int = 0
+        while k < len(target):
+            if k < mid:
+                left_idx.append(target[k])
+            else:
+                right_idx.append(target[k])
+            k = k + 1
+
+        buckets[best_b] = _ColorBucket(left_idx)
+        buckets.append(_ColorBucket(right_idx))
+
+    palette: list[Pixel] = []
+    bi2: int = 0
+    while bi2 < len(buckets):
+        inds: list[int] = buckets[bi2].indices
+        sr: int = 0
+        sg: int = 0
+        sb: int = 0
+        cnt: int = len(inds)
+        k2: int = 0
+        while k2 < cnt:
+            idx2: int = inds[k2]
+            sr = sr + rs[idx2]
+            sg = sg + gs[idx2]
+            sb = sb + bs[idx2]
+            k2 = k2 + 1
+        palette.append(Pixel.rgb((sr + cnt // 2) // cnt, (sg + cnt // 2) // cnt, (sb + cnt // 2) // cnt))
+        bi2 = bi2 + 1
+
+    return palette
+
+def _nearest_palette_pixel(palette: list[Pixel], r: int, g: int, b: int) -> Pixel:
+    best_px: Pixel = palette[0]
+    best_dist: int = 999999999
+    i: int = 0
+    while i < len(palette):
+        c: Pixel = palette[i]
+        dr: int = r - c.r
+        dg: int = g - c.g
+        db: int = b - c.b
+        d: int = dr * dr + dg * dg + db * db
+        if d == 0:
+            return c
+        if d < best_dist:
+            best_dist = d
+            best_px = c
+        i = i + 1
+    return best_px
+
+def quantize_with_palette(img: Image, palette: list[Pixel], dither: DitherMode) -> Image:
+    """Quantize `img` to `palette` (1..256 entries) with optional Floyd-Steinberg or 4x4 Bayer dithering."""
+    if len(palette) < 1 or len(palette) > 256:
+        raise InvalidImageError("quantize_with_palette requires 1 to 256 palette entries")
+
+    w: int = img.width()
+    h: int = img.height()
+    out_fmt: PixelFormat = PixelFormat.RGB8
+    if img.pixel_format().has_alpha():
+        out_fmt = PixelFormat.RGBA8
+    out_mut: MutableImage = MutableImage.create(w, h, out_fmt, Pixel.transparent(), img.limits)
+
+    if dither == DitherMode.NONE:
+        y: int = 0
+        while y < h:
+            x: int = 0
+            while x < w:
+                px: Pixel = img.get_pixel(x, y)
+                qpx: Pixel = _nearest_palette_pixel(palette, px.r, px.g, px.b)
+                out_mut.set_pixel(x, y, Pixel.rgba(qpx.r, qpx.g, qpx.b, px.a))
+                x = x + 1
+            y = y + 1
+    elif dither == DitherMode.ORDERED_BAYER4:
+        bayer: list[int] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+        y2: int = 0
+        while y2 < h:
+            x2: int = 0
+            while x2 < w:
+                px2: Pixel = img.get_pixel(x2, y2)
+                b_val: int = bayer[(y2 & 3) * 4 + (x2 & 3)]
+                # Symmetric offset in [-15, +15] scaled for 8-bit channels
+                bias: int = (b_val * 2 - 15) * 2
+                qpx2: Pixel = _nearest_palette_pixel(palette, clamp_u8(px2.r + bias), clamp_u8(px2.g + bias), clamp_u8(px2.b + bias))
+                out_mut.set_pixel(x2, y2, Pixel.rgba(qpx2.r, qpx2.g, qpx2.b, px2.a))
+                x2 = x2 + 1
+            y2 = y2 + 1
+    else:
+        # Floyd-Steinberg error diffusion
+        total: int = w * h
+        err_r: list[float] = []
+        err_g: list[float] = []
+        err_b: list[float] = []
+        y3: int = 0
+        while y3 < h:
+            x3: int = 0
+            while x3 < w:
+                px3: Pixel = img.get_pixel(x3, y3)
+                err_r.append(float(px3.r))
+                err_g.append(float(px3.g))
+                err_b.append(float(px3.b))
+                x3 = x3 + 1
+            y3 = y3 + 1
+
+        y4: int = 0
+        while y4 < h:
+            x4: int = 0
+            while x4 < w:
+                idx4: int = y4 * w + x4
+                orig_a: int = img.get_pixel(x4, y4).a
+                old_r: int = clamp_u8(int(nox.mathx.floor(err_r[idx4] + 0.5)))
+                old_g: int = clamp_u8(int(nox.mathx.floor(err_g[idx4] + 0.5)))
+                old_b: int = clamp_u8(int(nox.mathx.floor(err_b[idx4] + 0.5)))
+                qpx4: Pixel = _nearest_palette_pixel(palette, old_r, old_g, old_b)
+                out_mut.set_pixel(x4, y4, Pixel.rgba(qpx4.r, qpx4.g, qpx4.b, orig_a))
+
+                if orig_a > 0:
+                    dr_f: float = err_r[idx4] - float(qpx4.r)
+                    dg_f: float = err_g[idx4] - float(qpx4.g)
+                    db_f: float = err_b[idx4] - float(qpx4.b)
+                    if x4 + 1 < w:
+                        ni: int = idx4 + 1
+                        err_r[ni] = err_r[ni] + dr_f * (7.0 / 16.0)
+                        err_g[ni] = err_g[ni] + dg_f * (7.0 / 16.0)
+                        err_b[ni] = err_b[ni] + db_f * (7.0 / 16.0)
+                    if y4 + 1 < h:
+                        if x4 - 1 >= 0:
+                            ni2: int = idx4 + w - 1
+                            err_r[ni2] = err_r[ni2] + dr_f * (3.0 / 16.0)
+                            err_g[ni2] = err_g[ni2] + dg_f * (3.0 / 16.0)
+                            err_b[ni2] = err_b[ni2] + db_f * (3.0 / 16.0)
+                        ni3: int = idx4 + w
+                        err_r[ni3] = err_r[ni3] + dr_f * (5.0 / 16.0)
+                        err_g[ni3] = err_g[ni3] + dg_f * (5.0 / 16.0)
+                        err_b[ni3] = err_b[ni3] + db_f * (5.0 / 16.0)
+                        if x4 + 1 < w:
+                            ni4: int = idx4 + w + 1
+                            err_r[ni4] = err_r[ni4] + dr_f * (1.0 / 16.0)
+                            err_g[ni4] = err_g[ni4] + dg_f * (1.0 / 16.0)
+                            err_b[ni4] = err_b[ni4] + db_f * (1.0 / 16.0)
+                x4 = x4 + 1
+            y4 = y4 + 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res
+
+def quantize_image(img: Image, max_colors: int, dither: DitherMode) -> Image:
+    """Quantize `img` to `max_colors` (2..256) using Median Cut palette + selected DitherMode."""
+    pal: list[Pixel] = build_median_cut_palette(img, max_colors)
+    return quantize_with_palette(img, pal, dither)

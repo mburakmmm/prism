@@ -2,9 +2,12 @@ import nox.bytes
 import nox.fs
 import nox.path
 import nox.strings
-from nox.buffer import Buffer
+from nox.binary import BinaryWriter
+from nox.buffer import Buffer, Span
 from nox.fs import FileReader, FileWriter, FsError
 from nox.path import PathError
+from codecs.deflate import crc32_span, zlib_compress, zlib_decompress
+from codecs.png import paeth_predictor
 from core.errors import CorruptDataError, DimensionError, ImageIOError, ResourceLimitError, UnsupportedFormatError, UnsupportedPixelFormatError
 from core.image import Image, MutableImage
 from core.limits import ResourceLimits, checked_add, checked_mul
@@ -131,8 +134,59 @@ def _parse_netpbm_token_int(hdr: Buffer, pos_arr: list[int], total: int) -> int:
     pos_arr[0] = cur
     return acc
 
+def _read_u16_le(buf: Buffer, off: int) -> int:
+    return int(buf.get(off)) | (int(buf.get(off + 1)) << 8)
+
+def _read_u32_le(buf: Buffer, off: int) -> int:
+    return int(buf.get(off)) | (int(buf.get(off + 1)) << 8) | (int(buf.get(off + 2)) << 16) | (int(buf.get(off + 3)) << 24)
+
+def _read_i32_le(buf: Buffer, off: int) -> int:
+    v: int = _read_u32_le(buf, off)
+    if v >= 2147483648:
+        return v - 4294967296
+    return v
+
+def _read_u32_be(buf: Buffer, off: int) -> int:
+    return (int(buf.get(off)) << 24) | (int(buf.get(off + 1)) << 16) | (int(buf.get(off + 2)) << 8) | int(buf.get(off + 3))
+
+def _read_exact_bytes(fr: FileReader, need: int) -> Buffer:
+    out: Buffer = Buffer(need)
+    got: int = 0
+    while got < need:
+        chunk: str = fr.read_chunk(need - got)
+        clen: int = nox.strings.byte_len(chunk)
+        if clen == 0:
+            raise CorruptDataError("unexpected EOF while streaming scanlines")
+        cbuf: Buffer = nox.bytes.from_str(chunk)
+        i: int = 0
+        while i < clen and got < need:
+            out.set(got, cbuf.get(i))
+            got = got + 1
+            i = i + 1
+    return out
+
+def _write_png_chunk_to_buf(tag_bytes: list[int], payload: Buffer) -> Buffer:
+    plen: int = payload.len()
+    out: Buffer = Buffer(12 + plen)
+    bw: BinaryWriter = BinaryWriter(out)
+    bw.write_u32_be(u32(plen))
+    bw.write_u8(u8(tag_bytes[0]))
+    bw.write_u8(u8(tag_bytes[1]))
+    bw.write_u8(u8(tag_bytes[2]))
+    bw.write_u8(u8(tag_bytes[3]))
+    i: int = 0
+    while i < plen:
+        out.set(8 + i, payload.get(i))
+        i = i + 1
+    crc: int = crc32_span(out, 4, 4 + plen)
+    out.set(8 + plen, u8((crc >> 24) & 255))
+    out.set(8 + plen + 1, u8((crc >> 16) & 255))
+    out.set(8 + plen + 2, u8((crc >> 8) & 255))
+    out.set(8 + plen + 3, u8(crc & 255))
+    return out
+
 class StreamImageReader:
-    """Windowed scanline reader for binary PPM (P6) and PGM (P5) files without full-file buffering."""
+    """Windowed scanline reader for Netpbm (P6/P5), BMP (24/32-bit), and PNG (8-bit) files."""
 
     path: str
     width: int
@@ -143,8 +197,17 @@ class StreamImageReader:
     limits: ResourceLimits
     reader: FileReader
     closed: bool
+    format_kind: int
+    bmp_top_down: bool
+    bmp_row_stride: int
+    bmp_src_bpp: int
+    png_raw: Buffer
+    png_raw_stride: int
+    png_src_bpp: int
+    png_color_type: int
+    png_prev_row: Buffer
 
-    def __init__(self, path: str, width: int, height: int, fmt: PixelFormat, data_offset: int, lim: ResourceLimits, reader: FileReader) -> None:
+    def __init__(self, path: str, width: int, height: int, fmt: PixelFormat, data_offset: int, lim: ResourceLimits, reader: FileReader, format_kind: int, bmp_top_down: bool, bmp_row_stride: int, bmp_src_bpp: int, png_raw: Buffer, png_raw_stride: int, png_src_bpp: int, png_color_type: int) -> None:
         self.path = path
         self.width = width
         self.height = height
@@ -154,6 +217,15 @@ class StreamImageReader:
         self.limits = lim
         self.reader = reader
         self.closed = False
+        self.format_kind = format_kind
+        self.bmp_top_down = bmp_top_down
+        self.bmp_row_stride = bmp_row_stride
+        self.bmp_src_bpp = bmp_src_bpp
+        self.png_raw = png_raw
+        self.png_raw_stride = png_raw_stride
+        self.png_src_bpp = png_src_bpp
+        self.png_color_type = png_color_type
+        self.png_prev_row = Buffer(png_raw_stride)
 
     @staticmethod
     def open(path: str, opt: DecodeOptions) -> StreamImageReader:
@@ -169,10 +241,150 @@ class StreamImageReader:
             total: int = hdr_buf.len()
             if total < 7:
                 fr.close()
-                raise CorruptDataError("Netpbm header too short for streaming")
+                raise CorruptDataError("header too short for streaming")
 
             b0: int = int(hdr_buf.get(0))
             b1: int = int(hdr_buf.get(1))
+
+            # 1. BMP (BM)
+            if b0 == 66 and b1 == 77:
+                if total < 54:
+                    fr.close()
+                    raise CorruptDataError("BMP header shorter than 54 bytes")
+                data_off_bmp: int = _read_u32_le(hdr_buf, 10)
+                dib_size: int = _read_u32_le(hdr_buf, 14)
+                if dib_size < 40 or data_off_bmp < 54:
+                    fr.close()
+                    raise UnsupportedFormatError("StreamImageReader supports standard 40-byte+ DIB BMP headers")
+                bw: int = _read_i32_le(hdr_buf, 18)
+                bh_raw: int = _read_i32_le(hdr_buf, 22)
+                planes: int = _read_u16_le(hdr_buf, 26)
+                bit_count: int = _read_u16_le(hdr_buf, 28)
+                compression: int = _read_u32_le(hdr_buf, 30)
+                if bw <= 0 or bh_raw == 0:
+                    fr.close()
+                    raise DimensionError("BMP dimensions must be non-zero")
+                if planes != 1 or compression != 0:
+                    fr.close()
+                    raise UnsupportedFormatError("StreamImageReader supports uncompressed BI_RGB BMP only")
+                if bit_count != 24 and bit_count != 32:
+                    fr.close()
+                    raise UnsupportedPixelFormatError("StreamImageReader supports 24-bit and 32-bit BMP only")
+                top_down: bool = False
+                bh: int = bh_raw
+                if bh_raw < 0:
+                    top_down = True
+                    bh = -bh_raw
+                src_bpp: int = bit_count // 8
+                fmt_bmp: PixelFormat = PixelFormat.RGB8
+                if src_bpp == 4:
+                    fmt_bmp = PixelFormat.RGBA8
+                opt.limits.validate_dimensions(bw, bh, src_bpp)
+                row_bytes_bmp: int = checked_mul(bw, src_bpp)
+                row_stride_bmp: int = ((row_bytes_bmp + 3) // 4) * 4
+                req_bmp: int = checked_add(data_off_bmp, checked_mul(row_stride_bmp, bh))
+                if meta.size < req_bmp:
+                    fr.close()
+                    raise CorruptDataError("truncated BMP stream: file smaller than pixel payload")
+                return StreamImageReader(path, bw, bh, fmt_bmp, data_off_bmp, opt.limits, fr, 1, top_down, row_stride_bmp, src_bpp, Buffer(0), 0, 0, 0)
+
+            # 2. PNG (\x89PNG\r\n\x1a\n)
+            if total >= 8 and b0 == 137 and b1 == 80 and int(hdr_buf.get(2)) == 78 and int(hdr_buf.get(3)) == 71 and int(hdr_buf.get(4)) == 13 and int(hdr_buf.get(5)) == 10 and int(hdr_buf.get(6)) == 26 and int(hdr_buf.get(7)) == 10:
+                fr.seek(0)
+                full_buf: Buffer = _read_exact_bytes(fr, meta.size)
+                pos_p: int = 8
+                got_ihdr: bool = False
+                pw: int = 0
+                ph: int = 0
+                bit_depth: int = 0
+                color_type: int = 0
+                interlace: int = 0
+                idat_parts: list[Buffer] = []
+                idat_total: int = 0
+                while pos_p + 12 <= meta.size:
+                    clen: int = _read_u32_be(full_buf, pos_p)
+                    if clen < 0 or pos_p + 12 + clen > meta.size:
+                        fr.close()
+                        raise CorruptDataError("truncated PNG chunk during streaming")
+                    c0: int = int(full_buf.get(pos_p + 4))
+                    c1: int = int(full_buf.get(pos_p + 5))
+                    c2: int = int(full_buf.get(pos_p + 6))
+                    c3: int = int(full_buf.get(pos_p + 7))
+                    d_off: int = pos_p + 8
+                    if c0 == 73 and c1 == 72 and c2 == 68 and c3 == 82:
+                        if clen != 13:
+                            fr.close()
+                            raise CorruptDataError("invalid PNG IHDR length")
+                        pw = _read_u32_be(full_buf, d_off)
+                        ph = _read_u32_be(full_buf, d_off + 4)
+                        bit_depth = int(full_buf.get(d_off + 8))
+                        color_type = int(full_buf.get(d_off + 9))
+                        comp_m: int = int(full_buf.get(d_off + 10))
+                        filt_m: int = int(full_buf.get(d_off + 11))
+                        interlace = int(full_buf.get(d_off + 12))
+                        if comp_m != 0 or filt_m != 0:
+                            fr.close()
+                            raise UnsupportedFormatError("unsupported PNG compression or filter method")
+                        if bit_depth != 8 or interlace != 0:
+                            fr.close()
+                            raise UnsupportedPixelFormatError("StreamImageReader supports 8-bit non-interlaced PNG only")
+                        got_ihdr = True
+                    elif c0 == 73 and c1 == 68 and c2 == 65 and c3 == 84:
+                        part: Buffer = Buffer(clen)
+                        j: int = 0
+                        while j < clen:
+                            part.set(j, full_buf.get(d_off + j))
+                            j = j + 1
+                        idat_parts.append(part)
+                        idat_total = checked_add(idat_total, clen)
+                    elif c0 == 73 and c1 == 69 and c2 == 78 and c3 == 68:
+                        break
+                    pos_p = pos_p + 12 + clen
+
+                if not got_ihdr or idat_total == 0:
+                    fr.close()
+                    raise CorruptDataError("PNG missing IHDR or IDAT chunk")
+
+                png_src_bpp: int = 0
+                fmt_png: PixelFormat = PixelFormat.RGBA8
+                if color_type == 0:
+                    png_src_bpp = 1
+                    fmt_png = PixelFormat.GRAY8
+                elif color_type == 2:
+                    png_src_bpp = 3
+                    fmt_png = PixelFormat.RGB8
+                elif color_type == 4:
+                    png_src_bpp = 2
+                    fmt_png = PixelFormat.RGBA8
+                elif color_type == 6:
+                    png_src_bpp = 4
+                    fmt_png = PixelFormat.RGBA8
+                else:
+                    fr.close()
+                    raise UnsupportedPixelFormatError("StreamImageReader PNG supports color types 0, 2, 4, 6")
+
+                opt.limits.validate_dimensions(pw, ph, fmt_png.bytes_per_pixel())
+                idat_cat: Buffer = Buffer(idat_total)
+                cat_off: int = 0
+                pi: int = 0
+                while pi < len(idat_parts):
+                    pbuf: Buffer = idat_parts[pi]
+                    pj: int = 0
+                    while pj < pbuf.len():
+                        idat_cat.set(cat_off, pbuf.get(pj))
+                        cat_off = cat_off + 1
+                        pj = pj + 1
+                    pi = pi + 1
+
+                raw_stride: int = checked_mul(pw, png_src_bpp)
+                expected_raw: int = checked_mul(ph, checked_add(1, raw_stride))
+                raw_zlib: Buffer = zlib_decompress(idat_cat, expected_raw)
+                if raw_zlib.len() < expected_raw:
+                    fr.close()
+                    raise CorruptDataError("PNG IDAT decompressed size smaller than expected scanlines")
+                return StreamImageReader(path, pw, ph, fmt_png, 0, opt.limits, fr, 2, True, 0, 0, raw_zlib, raw_stride, png_src_bpp, color_type)
+
+            # 3. Netpbm (P6 / P5)
             fmt: PixelFormat = PixelFormat.RGB8
             if b0 == 80 and b1 == 54:
                 fmt = PixelFormat.RGB8
@@ -180,7 +392,7 @@ class StreamImageReader:
                 fmt = PixelFormat.GRAY8
             else:
                 fr.close()
-                raise UnsupportedFormatError("StreamImageReader supports binary PPM (P6) and PGM (P5)")
+                raise UnsupportedFormatError("StreamImageReader supports PPM (P6), PGM (P5), BMP (24/32-bit), and PNG (8-bit)")
 
             pos_arr: list[int] = [2]
             w: int = _parse_netpbm_token_int(hdr_buf, pos_arr, total)
@@ -204,7 +416,7 @@ class StreamImageReader:
                 raise CorruptDataError("truncated Netpbm stream: file size smaller than header payload")
 
             fr.seek(data_off)
-            return StreamImageReader(path, w, h, fmt, data_off, opt.limits, fr)
+            return StreamImageReader(path, w, h, fmt, data_off, opt.limits, fr, 0, True, 0, 0, Buffer(0), 0, 0, 0)
         except FsError as err:
             raise ImageIOError("StreamImageReader failed to open '" + path + "': " + err.message)
 
@@ -229,23 +441,100 @@ class StreamImageReader:
         bpp: int = self.pixel_format.bytes_per_pixel()
         row_bytes: int = checked_mul(self.width, bpp)
         need_bytes: int = checked_mul(rows_to_read, row_bytes)
-
         buf: Buffer = Buffer(need_bytes)
-        got: int = 0
-        try:
-            while got < need_bytes:
-                chunk: str = self.reader.read_chunk(need_bytes - got)
-                clen: int = nox.strings.byte_len(chunk)
-                if clen == 0:
-                    raise CorruptDataError("unexpected EOF while streaming scanline strip")
-                cbuf: Buffer = nox.bytes.from_str(chunk)
-                i: int = 0
-                while i < clen and got < need_bytes:
-                    buf.set(got, cbuf.get(i))
-                    got = got + 1
-                    i = i + 1
-        except FsError as err:
-            raise ImageIOError("StreamImageReader failed reading strip: " + err.message)
+
+        if self.format_kind == 0:
+            got: int = 0
+            try:
+                while got < need_bytes:
+                    chunk: str = self.reader.read_chunk(need_bytes - got)
+                    clen: int = nox.strings.byte_len(chunk)
+                    if clen == 0:
+                        raise CorruptDataError("unexpected EOF while streaming scanline strip")
+                    cbuf: Buffer = nox.bytes.from_str(chunk)
+                    i: int = 0
+                    while i < clen and got < need_bytes:
+                        buf.set(got, cbuf.get(i))
+                        got = got + 1
+                        i = i + 1
+            except FsError as err:
+                raise ImageIOError("StreamImageReader failed reading strip: " + err.message)
+        elif self.format_kind == 1:
+            try:
+                r: int = 0
+                while r < rows_to_read:
+                    img_y: int = self.rows_read + r
+                    file_row: int = img_y
+                    if not self.bmp_top_down:
+                        file_row = self.height - 1 - img_y
+                    self.reader.seek(self.data_offset + file_row * self.bmp_row_stride)
+                    raw_row: Buffer = _read_exact_bytes(self.reader, self.bmp_row_stride)
+                    dst_off: int = r * row_bytes
+                    x: int = 0
+                    while x < self.width:
+                        so: int = x * self.bmp_src_bpp
+                        doff: int = dst_off + x * bpp
+                        buf.set(doff, raw_row.get(so + 2))
+                        buf.set(doff + 1, raw_row.get(so + 1))
+                        buf.set(doff + 2, raw_row.get(so))
+                        if bpp == 4:
+                            buf.set(doff + 3, raw_row.get(so + 3))
+                        x = x + 1
+                    r = r + 1
+            except FsError as err:
+                raise ImageIOError("StreamImageReader failed reading BMP strip: " + err.message)
+        else:
+            stride_raw: int = self.png_raw_stride
+            sbpp: int = self.png_src_bpp
+            r2: int = 0
+            while r2 < rows_to_read:
+                img_y2: int = self.rows_read + r2
+                row_start: int = img_y2 * (1 + stride_raw)
+                ftype: int = int(self.png_raw.get(row_start))
+                cur_row: Buffer = Buffer(stride_raw)
+                col: int = 0
+                while col < stride_raw:
+                    raw_b: int = int(self.png_raw.get(row_start + 1 + col))
+                    left_b: int = 0
+                    if col >= sbpp:
+                        left_b = int(cur_row.get(col - sbpp))
+                    up_b: int = int(self.png_prev_row.get(col))
+                    up_left_b: int = 0
+                    if col >= sbpp:
+                        up_left_b = int(self.png_prev_row.get(col - sbpp))
+                    val: int = raw_b
+                    if ftype == 1:
+                        val = (raw_b + left_b) & 255
+                    elif ftype == 2:
+                        val = (raw_b + up_b) & 255
+                    elif ftype == 3:
+                        val = (raw_b + ((left_b + up_b) >> 1)) & 255
+                    elif ftype == 4:
+                        val = (raw_b + paeth_predictor(left_b, up_b, up_left_b)) & 255
+                    elif ftype != 0:
+                        raise CorruptDataError("invalid PNG scanline filter type " + str(ftype))
+                    cur_row.set(col, u8(val))
+                    col = col + 1
+
+                self.png_prev_row = cur_row
+                dst_off2: int = r2 * row_bytes
+                if self.png_color_type == 4:
+                    x2: int = 0
+                    while x2 < self.width:
+                        gv: u8 = cur_row.get(x2 * 2)
+                        av: u8 = cur_row.get(x2 * 2 + 1)
+                        doff2: int = dst_off2 + x2 * 4
+                        buf.set(doff2, gv)
+                        buf.set(doff2 + 1, gv)
+                        buf.set(doff2 + 2, gv)
+                        buf.set(doff2 + 3, av)
+                        x2 = x2 + 1
+                else:
+                    k: int = 0
+                    while k < row_bytes:
+                        buf.set(dst_off2 + k, cur_row.get(k))
+                        k = k + 1
+                r2 = r2 + 1
 
         self.rows_read = self.rows_read + rows_to_read
         return Image.from_buffer(self.width, rows_to_read, row_bytes, self.pixel_format, buf, self.limits)
@@ -265,7 +554,7 @@ class StreamImageReader:
         self.close()
 
 class StreamImageWriter:
-    """Windowed scanline writer for binary PPM (P6) and PGM (P5) with atomic commit & temp cleanup."""
+    """Windowed scanline writer for PPM (P6), PGM (P5), BMP (24/32-bit), and PNG (8-bit) with atomic commit."""
 
     target_path: str
     temp_path: str
@@ -278,8 +567,12 @@ class StreamImageWriter:
     writer: FileWriter
     committed: bool
     aborted: bool
+    format_kind: int
+    bmp_row_stride: int
+    png_raw_buf: Buffer
+    png_raw_row_stride: int
 
-    def __init__(self, target_path: str, temp_path: str, width: int, height: int, fmt: PixelFormat, bytes_written: int, opt: EncodeOptions, writer: FileWriter) -> None:
+    def __init__(self, target_path: str, temp_path: str, width: int, height: int, fmt: PixelFormat, bytes_written: int, opt: EncodeOptions, writer: FileWriter, format_kind: int, bmp_row_stride: int, png_raw_buf: Buffer, png_raw_row_stride: int) -> None:
         self.target_path = target_path
         self.temp_path = temp_path
         self.width = width
@@ -291,6 +584,10 @@ class StreamImageWriter:
         self.writer = writer
         self.committed = False
         self.aborted = False
+        self.format_kind = format_kind
+        self.bmp_row_stride = bmp_row_stride
+        self.png_raw_buf = png_raw_buf
+        self.png_raw_row_stride = png_raw_row_stride
 
     @staticmethod
     def create(target_path: str, width: int, height: int, fmt: PixelFormat, opt: EncodeOptions) -> StreamImageWriter:
@@ -315,7 +612,7 @@ class StreamImageWriter:
         try:
             fw: FileWriter = nox.fs.open_write(tmp)
             fw.write(hdr)
-            return StreamImageWriter(target_path, tmp, width, height, fmt, hdr_len, opt, fw)
+            return StreamImageWriter(target_path, tmp, width, height, fmt, hdr_len, opt, fw, 0, 0, Buffer(0), 0)
         except FsError as err:
             if nox.fs.exists(tmp):
                 try:
@@ -323,6 +620,84 @@ class StreamImageWriter:
                 except FsError:
                     pass
             raise ImageIOError("StreamImageWriter failed to initialize temp file: " + err.message)
+
+    @staticmethod
+    def create_format(target_path: str, width: int, height: int, fmt: PixelFormat, format_name: str, opt: EncodeOptions) -> StreamImageWriter:
+
+        """Create a scanline streaming writer for 'ppm', 'pgm', 'bmp', or 'png'."""
+        if format_name == "ppm" or format_name == "pgm":
+            return StreamImageWriter.create(target_path, width, height, fmt, opt)
+        if target_path == "":
+            raise ImageIOError("StreamImageWriter target_path cannot be empty")
+        if not opt.overwrite and nox.fs.exists(target_path):
+            raise ImageIOError("refusing to overwrite existing file without overwrite=True: " + target_path)
+
+        if format_name == "bmp":
+            if fmt != PixelFormat.RGB8 and fmt != PixelFormat.RGBA8:
+                raise UnsupportedPixelFormatError("StreamImageWriter BMP supports RGB8 (24-bit) and RGBA8 (32-bit)")
+            bpp_b: int = fmt.bytes_per_pixel()
+            opt.limits.validate_dimensions(width, height, bpp_b)
+            row_bytes_b: int = checked_mul(width, bpp_b)
+            row_stride_b: int = ((row_bytes_b + 3) // 4) * 4
+            pixel_bytes_b: int = checked_mul(row_stride_b, height)
+            file_size_b: int = checked_add(54, pixel_bytes_b)
+            opt.limits.validate_output_size(file_size_b)
+
+            hdr_b: Buffer = Buffer(54)
+            bw_b: BinaryWriter = BinaryWriter(hdr_b)
+            bw_b.write_u8(u8(66))
+            bw_b.write_u8(u8(77))
+            bw_b.write_u32_le(u32(file_size_b))
+            bw_b.write_u16_le(u16(0))
+            bw_b.write_u16_le(u16(0))
+            bw_b.write_u32_le(u32(54))
+            bw_b.write_u32_le(u32(40))
+            bw_b.write_i32_le(i32(width))
+            bw_b.write_i32_le(i32(-height))
+            bw_b.write_u16_le(u16(1))
+            bw_b.write_u16_le(u16(bpp_b * 8))
+            bw_b.write_u32_le(u32(0))
+            bw_b.write_u32_le(u32(pixel_bytes_b))
+            bw_b.write_i32_le(i32(2835))
+            bw_b.write_i32_le(i32(2835))
+            bw_b.write_u32_le(u32(0))
+            bw_b.write_u32_le(u32(0))
+
+            tmp_b: str = target_path + ".prism-stream-tmp"
+            try:
+                fw_b: FileWriter = nox.fs.open_write(tmp_b)
+                fw_b.write(nox.bytes.to_str(hdr_b))
+                return StreamImageWriter(target_path, tmp_b, width, height, fmt, 54, opt, fw_b, 1, row_stride_b, Buffer(0), 0)
+            except FsError as err_b:
+                if nox.fs.exists(tmp_b):
+                    try:
+                        nox.fs.remove_file(tmp_b)
+                    except FsError:
+                        pass
+                raise ImageIOError("StreamImageWriter failed to initialize BMP temp file: " + err_b.message)
+
+        if format_name == "png":
+            if fmt != PixelFormat.GRAY8 and fmt != PixelFormat.RGB8 and fmt != PixelFormat.RGBA8:
+                raise UnsupportedPixelFormatError("StreamImageWriter PNG supports GRAY8, RGB8, and RGBA8")
+            bpp_p: int = fmt.bytes_per_pixel()
+            opt.limits.validate_dimensions(width, height, bpp_p)
+            raw_row_stride: int = checked_add(1, checked_mul(width, bpp_p))
+            raw_total: int = checked_mul(height, raw_row_stride)
+            opt.limits.validate_output_size(checked_add(64, raw_total))
+            raw_buf: Buffer = Buffer(raw_total)
+            tmp_p: str = target_path + ".prism-stream-tmp"
+            try:
+                fw_p: FileWriter = nox.fs.open_write(tmp_p)
+                return StreamImageWriter(target_path, tmp_p, width, height, fmt, 0, opt, fw_p, 2, 0, raw_buf, raw_row_stride)
+            except FsError as err_p:
+                if nox.fs.exists(tmp_p):
+                    try:
+                        nox.fs.remove_file(tmp_p)
+                    except FsError:
+                        pass
+                raise ImageIOError("StreamImageWriter failed to initialize PNG temp file: " + err_p.message)
+
+        raise UnsupportedFormatError("StreamImageWriter unsupported format: " + format_name)
 
     def write_scanline_strip(self, strip: Image) -> None:
 
@@ -336,18 +711,59 @@ class StreamImageWriter:
         if next_rows > self.height:
             raise DimensionError("strip rows exceed total stream height " + str(self.height))
 
-        raw_buf: Buffer = strip.raw_bytes()
-        next_bytes: int = checked_add(self.bytes_written, raw_buf.len())
-        self.options.limits.validate_output_size(next_bytes)
-
-        try:
-            self.writer.write(nox.bytes.to_str(raw_buf))
-        except FsError as err:
-            self.abort()
-            raise ImageIOError("StreamImageWriter failed writing strip: " + err.message)
+        if self.format_kind == 0:
+            raw_buf: Buffer = strip.raw_bytes()
+            next_bytes: int = checked_add(self.bytes_written, raw_buf.len())
+            self.options.limits.validate_output_size(next_bytes)
+            try:
+                self.writer.write(nox.bytes.to_str(raw_buf))
+            except FsError as err:
+                self.abort()
+                raise ImageIOError("StreamImageWriter failed writing strip: " + err.message)
+            self.bytes_written = next_bytes
+        elif self.format_kind == 1:
+            bpp_b: int = self.pixel_format.bytes_per_pixel()
+            sh_b: int = strip.height()
+            out_b: Buffer = Buffer(checked_mul(sh_b, self.bmp_row_stride))
+            r_b: int = 0
+            while r_b < sh_b:
+                src_sp: Span = strip.store.row_span(r_b)
+                dst_row_off: int = r_b * self.bmp_row_stride
+                x_b: int = 0
+                while x_b < self.width:
+                    so_b: int = x_b * bpp_b
+                    do_b: int = dst_row_off + x_b * bpp_b
+                    out_b.set(do_b, src_sp.get(so_b + 2))
+                    out_b.set(do_b + 1, src_sp.get(so_b + 1))
+                    out_b.set(do_b + 2, src_sp.get(so_b))
+                    if bpp_b == 4:
+                        out_b.set(do_b + 3, src_sp.get(so_b + 3))
+                    x_b = x_b + 1
+                r_b = r_b + 1
+            next_bytes_b: int = checked_add(self.bytes_written, out_b.len())
+            self.options.limits.validate_output_size(next_bytes_b)
+            try:
+                self.writer.write(nox.bytes.to_str(out_b))
+            except FsError as err_b:
+                self.abort()
+                raise ImageIOError("StreamImageWriter failed writing BMP strip: " + err_b.message)
+            self.bytes_written = next_bytes_b
+        else:
+            bpp_p: int = self.pixel_format.bytes_per_pixel()
+            row_bytes_p: int = self.width * bpp_p
+            sh_p: int = strip.height()
+            r_p: int = 0
+            while r_p < sh_p:
+                src_sp_p: Span = strip.store.row_span(r_p)
+                dst_off_p: int = (self.rows_written + r_p) * self.png_raw_row_stride
+                self.png_raw_buf.set(dst_off_p, u8(0))
+                k_p: int = 0
+                while k_p < row_bytes_p:
+                    self.png_raw_buf.set(dst_off_p + 1 + k_p, src_sp_p.get(k_p))
+                    k_p = k_p + 1
+                r_p = r_p + 1
 
         self.rows_written = next_rows
-        self.bytes_written = next_bytes
 
     def commit(self) -> None:
 
@@ -358,6 +774,39 @@ class StreamImageWriter:
         if self.rows_written != self.height:
             self.abort()
             raise ImageIOError("incomplete StreamImageWriter: wrote " + str(self.rows_written) + " of " + str(self.height) + " rows")
+
+        if self.format_kind == 2:
+            ctype: int = 6
+            if self.pixel_format == PixelFormat.GRAY8:
+                ctype = 0
+            elif self.pixel_format == PixelFormat.RGB8:
+                ctype = 2
+            ihdr_payload: Buffer = Buffer(13)
+            bw_ihdr: BinaryWriter = BinaryWriter(ihdr_payload)
+            bw_ihdr.write_u32_be(u32(self.width))
+            bw_ihdr.write_u32_be(u32(self.height))
+            bw_ihdr.write_u8(u8(8))
+            bw_ihdr.write_u8(u8(ctype))
+            bw_ihdr.write_u8(u8(0))
+            bw_ihdr.write_u8(u8(0))
+            bw_ihdr.write_u8(u8(0))
+
+            ihdr_chunk: Buffer = _write_png_chunk_to_buf([73, 72, 68, 82], ihdr_payload)
+            z_idat: Buffer = zlib_compress(self.png_raw_buf)
+            idat_chunk: Buffer = _write_png_chunk_to_buf([73, 68, 65, 84], z_idat)
+            iend_chunk: Buffer = _write_png_chunk_to_buf([73, 69, 78, 68], Buffer(0))
+
+            sig_str: str = nox.bytes.str_from_list([137, 80, 78, 71, 13, 10, 26, 10])
+            total_png_bytes: int = 8 + ihdr_chunk.len() + idat_chunk.len() + iend_chunk.len()
+            self.options.limits.validate_output_size(total_png_bytes)
+            try:
+                self.writer.write(sig_str)
+                self.writer.write(nox.bytes.to_str(ihdr_chunk))
+                self.writer.write(nox.bytes.to_str(idat_chunk))
+                self.writer.write(nox.bytes.to_str(iend_chunk))
+            except FsError as err_png:
+                self.abort()
+                raise ImageIOError("StreamImageWriter failed writing PNG chunks: " + err_png.message)
 
         self.writer.close()
         if not self.options.overwrite and nox.fs.exists(self.target_path):

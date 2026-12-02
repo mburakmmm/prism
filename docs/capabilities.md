@@ -3,7 +3,7 @@
 > **Verified with:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host verified:** macOS arm64 (Apple Silicon) — LLVM, QBE, `wasm32-wasi` (`wasmtime 51.0.0`), Freestanding  
 > **Date:** 2026-12-02  
-> **Active Release:** `v1.3.0` (Phases F0–F19 Complete)
+> **Active Release:** `v1.4.0` (Phases F0–F20 Complete)
 
 ## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming, HDR, CLI & Adapters (`v0.9.6`)
 
@@ -31,7 +31,7 @@
 | Pure-NOX Header Probing & Opt-In C ABI Boundary (JPEG, WebP, TIFF) | **VERIFIED** | `codecs/jpeg_adapter.nox`, `codecs/webp_adapter.nox`, `codecs/tiff_adapter.nox`, `native/include/prism_native_abi.h` | LLVM, QBE, Freestanding | Pure-NOX `probe_jpeg`/`probe_webp`/`probe_tiff`, option/limit validation & `CodecUnavailableError` fallback when native backends are disabled |
 | Animation Timeline & Pure-NOX GIF87a/GIF89a LZW Engine | **VERIFIED** | `animation/frame.nox`, `animation/timeline.nox`, `animation/gif.nox`, `codecs/gif.nox` | LLVM, QBE, Freestanding | `Frame`, `Animation`, `Timeline.render_frames()`, disposal `0..3`, transparency, `NETSCAPE2.0` loop, LZW encode/decode, `max_frames` & budget checks |
 | Pipeline DAG, Algebraic Planner, Halo-Aware Tiling & LRU Cache | **VERIFIED** | `pipeline/nodes.nox`, `pipeline/graph.nox`, `pipeline/planner.nox`, `pipeline/tiles.nox`, `pipeline/cache.nox`, `pipeline/executor.nox` | LLVM, QBE, Freestanding | `PipelineGraph`, `optimize_pipeline`, `execute_tiled_node`, `PlanCache` (`max_bytes` LRU), 1,000 random pipeline equivalence verified |
-| Windowed Scanline Streaming, Confined SpillManager & Parallel Spawn Batch/Tiles | **VERIFIED** | `pipeline/streaming.nox`, `pipeline/parallel.nox` | LLVM, QBE (`--strict-spawn-shared`) | `StreamImageReader`/`StreamImageWriter` (`with` protocol, atomic commit), `SpillManager` (`max_temp_bytes`), `execute_tiled_node_parallel`, `BatchProcessor` (`FAIL_FAST`/`COLLECT_ERRORS`) |
+| Windowed Scanline Streaming, Confined SpillManager & Parallel Spawn Batch/Tiles | **VERIFIED** | `pipeline/streaming.nox`, `pipeline/parallel.nox` | LLVM, QBE (`--strict-spawn-shared`) | `StreamImageReader`/`StreamImageWriter` (`PPM`/`PGM`/`BMP`/`PNG`, `with` protocol, atomic commit), `SpillManager` (`max_temp_bytes`), `execute_tiled_node_parallel`, `BatchProcessor` |
 | Median-Cut Quantization, Dithering, CLAHE & Canny Edge Detection | **VERIFIED** | `filters/quantize.nox`, `filters/advanced.nox` | LLVM, QBE, Freestanding | `build_median_cut_palette`, `quantize_image` (`NONE`/`FLOYD_STEINBERG`/`ORDERED_BAYER4`), `clahe`, `canny_edges` |
 | `prism` CLI (`info`, `convert`, `resize`, `crop`, `strip-metadata`, `batch`, `codecs`, `benchmarks`) | **VERIFIED** | `cli/options.nox`, `cli/commands.nox`, `cli/main.nox` | LLVM, QBE (`cli/options.nox` Freestanding) | `--dry-run`, no-overwrite default (`--overwrite`), `--max-pixels`, `--max-memory`, sanitized errors |
 | NOX Ecosystem Adapters (Nyx, Aether, Ember, Aura, SSRF-Safe HTTP) | **VERIFIED** | `adapters/nyx.nox`, `adapters/aether.nox`, `adapters/ember.nox`, `adapters/aura.nox`, `adapters/http.nox` | LLVM, QBE (`adapters/aura.nox` Freestanding) | 5 MiB / 100 MP Nyx upload guard, Aether content negotiation, Ember idempotency, Aura HiDPI surface, default-off SSRF-safe HTTPS fetch |
@@ -53,8 +53,8 @@
 
 | Target / Profile | Core, Transform, Metadata & DEFLATE Kernels | File I/O (`PPM`/`PGM`/`BMP`/`PNG`/`GIF`) | Concurrency (`spawn`) | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 21 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
-| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 21 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 22 test suites passed (`noxc 2.2.145`) + CTest native ABI + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 22 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
 | **Freestanding (`--profile freestanding`)** | **VERIFIED** (57 pure modules incl. `core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | N/A (No OS FS) | N/A | 57 pure modules pass freestanding type-check |
 | **WASM (`wasm32-wasi`)** | **VERIFIED** (`examples/wasm_kernel.nox` + `tests/platforms/portability_test.nox`) | In-memory / WASI | N/A | Bit-exact `crc=1936478463` & `portability_test-ok` on `wasmtime 51.0.0` |
 | **WASM (`wasm32-freestanding`)** | **VERIFIED (SUBSET)** (`core/image.nox` 36 KiB `.wasm`) | Excluded | N/A | `nox.mathx.pow` ops require `wasm32-wasi` `libm` |

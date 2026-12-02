@@ -1,4 +1,4 @@
-from nox.buffer import Buffer
+from nox.buffer import Buffer, Span
 from core.errors import DimensionError, InvalidImageError
 from core.limits import ResourceLimits, checked_add, checked_mul, checked_stride
 from core.pixel import Pixel, PixelFormat
@@ -89,15 +89,65 @@ class PixelStorage:
             case _:
                 self.pixel_format.require_core_supported()
 
+    def row_span(self, y: int) -> Span:
+
+        """Return a bounds-checked Span covering the active pixel bytes of row `y`."""
+        if y < 0 or y >= self.height:
+            raise DimensionError("pixel y coordinate " + str(y) + " out of bounds [0, " + str(self.height) + ")")
+        bpp: int = self.pixel_format.bytes_per_pixel()
+        row_bytes: int = checked_mul(self.width, bpp)
+        row_start: int = checked_mul(y, self.stride)
+        return self.buf.span(row_start, row_start + row_bytes)
+
     def fill_all(self, px: Pixel) -> None:
 
+        w: int = self.width
+        h: int = self.height
         y: int = 0
-        while y < self.height:
-            x: int = 0
-            while x < self.width:
-                self.write_pixel(x, y, px)
-                x = x + 1
-            y = y + 1
+        match self.pixel_format:
+            case PixelFormat.GRAY8:
+                luma_b: u8 = u8(px.luma_srgb())
+                while y < h:
+                    sp: Span = self.row_span(y)
+                    x: int = 0
+                    while x < w:
+                        sp.set(x, luma_b)
+                        x = x + 1
+                    y = y + 1
+            case PixelFormat.RGB8:
+                r_b: u8 = u8(px.r)
+                g_b: u8 = u8(px.g)
+                b_b: u8 = u8(px.b)
+                while y < h:
+                    sp2: Span = self.row_span(y)
+                    x2: int = 0
+                    off: int = 0
+                    while x2 < w:
+                        sp2.set(off, r_b)
+                        sp2.set(off + 1, g_b)
+                        sp2.set(off + 2, b_b)
+                        off = off + 3
+                        x2 = x2 + 1
+                    y = y + 1
+            case PixelFormat.RGBA8:
+                r_b2: u8 = u8(px.r)
+                g_b2: u8 = u8(px.g)
+                b_b2: u8 = u8(px.b)
+                a_b2: u8 = u8(px.a)
+                while y < h:
+                    sp3: Span = self.row_span(y)
+                    x3: int = 0
+                    off2: int = 0
+                    while x3 < w:
+                        sp3.set(off2, r_b2)
+                        sp3.set(off2 + 1, g_b2)
+                        sp3.set(off2 + 2, b_b2)
+                        sp3.set(off2 + 3, a_b2)
+                        off2 = off2 + 4
+                        x3 = x3 + 1
+                    y = y + 1
+            case _:
+                self.pixel_format.require_core_supported()
 
     def clone_storage(self, lim: ResourceLimits) -> PixelStorage:
 
@@ -115,11 +165,11 @@ class PixelStorage:
         out: Buffer = Buffer(total_bytes)
         y: int = 0
         while y < self.height:
-            src_row_start: int = checked_mul(y, self.stride)
+            sp: Span = self.row_span(y)
             dst_row_start: int = checked_mul(y, row_bytes)
             i: int = 0
             while i < row_bytes:
-                out.set(dst_row_start + i, self.buf.get(src_row_start + i))
+                out.set(dst_row_start + i, sp.get(i))
                 i = i + 1
             y = y + 1
         return out

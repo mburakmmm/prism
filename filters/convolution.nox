@@ -1,9 +1,10 @@
 import nox.mathx
+from nox.buffer import Span
 from core.color import clamp_u8
 from core.errors import DimensionError, InvalidImageError, ResourceLimitError
 from core.image import Image, MutableImage
-from core.pixel import Pixel
-from transforms.border import BorderMode, sample_with_border
+from core.pixel import Pixel, PixelFormat
+from transforms.border import BorderMode
 from transforms.resample import require_finite_float
 
 MAX_KERNEL_SIZE: int = 31
@@ -32,43 +33,137 @@ def convolve(img: Image, kernel: list[float], kw: int, kh: int, divisor: float, 
     ry: int = kh // 2
     w: int = img.width()
     h: int = img.height()
-    has_a: bool = img.pixel_format().has_alpha()
+    fmt: PixelFormat = img.pixel_format()
+    bpp: int = fmt.bytes_per_pixel()
+    has_a: bool = fmt.has_alpha()
     const_zero: Pixel = Pixel.transparent()
 
-    out_mut: MutableImage = MutableImage.create(w, h, img.pixel_format(), const_zero, img.limits)
+    src_rows: list[Span] = []
+    ry_i: int = 0
+    while ry_i < h:
+        src_rows.append(img.store.row_span(ry_i))
+        ry_i = ry_i + 1
+
+    out_mut: MutableImage = MutableImage.create(w, h, fmt, const_zero, img.limits)
 
     y: int = 0
     while y < h:
+        dst_sp: Span = out_mut.store.row_span(y)
+        center_sp: Span = src_rows[y]
         x: int = 0
         while x < w:
             acc_r: float = 0.0
             acc_g: float = 0.0
             acc_b: float = 0.0
-            center_a: int = img.get_pixel(x, y).a
+            center_a: int = 255
+            if has_a:
+                center_a = int(center_sp.get(x * 4 + 3))
 
             ky: int = -ry
             while ky <= ry:
                 sy: int = y + ky
-                k_row_off: int = (ky + ry) * kw
-                kx: int = -rx
-                while kx <= rx:
-                    sx: int = x + kx
-                    weight: float = kernel[k_row_off + (kx + rx)]
-                    if weight != 0.0:
-                        px: Pixel = sample_with_border(img, sx, sy, border_mode, const_zero)
-                        acc_r = acc_r + weight * float(px.r)
-                        acc_g = acc_g + weight * float(px.g)
-                        acc_b = acc_b + weight * float(px.b)
-                    kx = kx + 1
+                my: int = sy
+                if sy < 0 or sy >= h:
+                    match border_mode:
+                        case BorderMode.CONSTANT:
+                            my = -1
+                        case BorderMode.CLAMP:
+                            if sy < 0:
+                                my = 0
+                            else:
+                                my = h - 1
+                        case BorderMode.MIRROR:
+                            if h <= 1:
+                                my = 0
+                            else:
+                                p_y: int = 2 * h - 2
+                                cy: int = sy % p_y
+                                if cy < 0:
+                                    cy = cy + p_y
+                                if cy >= h:
+                                    cy = p_y - cy
+                                my = cy
+                        case BorderMode.WRAP:
+                            if h <= 1:
+                                my = 0
+                            else:
+                                cy2: int = sy % h
+                                if cy2 < 0:
+                                    cy2 = cy2 + h
+                                my = cy2
+
+                if my >= 0:
+                    row_sp: Span = src_rows[my]
+                    k_row_off: int = (ky + ry) * kw
+                    kx: int = -rx
+                    while kx <= rx:
+                        weight: float = kernel[k_row_off + (kx + rx)]
+                        if weight != 0.0:
+                            sx: int = x + kx
+                            mx: int = sx
+                            if sx < 0 or sx >= w:
+                                match border_mode:
+                                    case BorderMode.CONSTANT:
+                                        mx = -1
+                                    case BorderMode.CLAMP:
+                                        if sx < 0:
+                                            mx = 0
+                                        else:
+                                            mx = w - 1
+                                    case BorderMode.MIRROR:
+                                        if w <= 1:
+                                            mx = 0
+                                        else:
+                                            p_x: int = 2 * w - 2
+                                            cx: int = sx % p_x
+                                            if cx < 0:
+                                                cx = cx + p_x
+                                            if cx >= w:
+                                                cx = p_x - cx
+                                            mx = cx
+                                    case BorderMode.WRAP:
+                                        if w <= 1:
+                                            mx = 0
+                                        else:
+                                            cx2: int = sx % w
+                                            if cx2 < 0:
+                                                cx2 = cx2 + w
+                                            mx = cx2
+                            if mx >= 0:
+                                if bpp == 1:
+                                    gv: float = float(int(row_sp.get(mx)))
+                                    acc_r = acc_r + weight * gv
+                                    acc_g = acc_g + weight * gv
+                                    acc_b = acc_b + weight * gv
+                                elif bpp == 3:
+                                    off: int = mx * 3
+                                    acc_r = acc_r + weight * float(int(row_sp.get(off)))
+                                    acc_g = acc_g + weight * float(int(row_sp.get(off + 1)))
+                                    acc_b = acc_b + weight * float(int(row_sp.get(off + 2)))
+                                else:
+                                    off2: int = mx * 4
+                                    acc_r = acc_r + weight * float(int(row_sp.get(off2)))
+                                    acc_g = acc_g + weight * float(int(row_sp.get(off2 + 1)))
+                                    acc_b = acc_b + weight * float(int(row_sp.get(off2 + 2)))
+                        kx = kx + 1
                 ky = ky + 1
 
             out_r: int = clamp_u8(int(nox.mathx.floor(acc_r / divisor + bias + 0.5)))
             out_g: int = clamp_u8(int(nox.mathx.floor(acc_g / divisor + bias + 0.5)))
             out_b: int = clamp_u8(int(nox.mathx.floor(acc_b / divisor + bias + 0.5)))
-            out_a: int = 255
-            if has_a:
-                out_a = center_a
-            out_mut.set_pixel(x, y, Pixel.rgba(out_r, out_g, out_b, out_a))
+            if bpp == 1:
+                dst_sp.set(x, u8(out_r))
+            elif bpp == 3:
+                doff: int = x * 3
+                dst_sp.set(doff, u8(out_r))
+                dst_sp.set(doff + 1, u8(out_g))
+                dst_sp.set(doff + 2, u8(out_b))
+            else:
+                doff2: int = x * 4
+                dst_sp.set(doff2, u8(out_r))
+                dst_sp.set(doff2 + 1, u8(out_g))
+                dst_sp.set(doff2 + 2, u8(out_b))
+                dst_sp.set(doff2 + 3, u8(center_a))
             x = x + 1
         y = y + 1
 

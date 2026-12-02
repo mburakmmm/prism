@@ -30,7 +30,7 @@ Prism refuses to make external C libraries a mandatory dependency of the core fr
 
 | Target | Pure-NOX Probe (`JPEG`/`WebP`/`TIFF`) | Opt-In Native Decode/Encode | Status |
 |---|---|---|---|
-| **macOS (arm64 / x86_64)** | Supported (`--profile freestanding` compatible) | Opt-in C ABI (`libprism_native.dylib`) | Probe verified; ABI defined |
+| **macOS (arm64 / x86_64)** | Supported (`--profile freestanding` compatible) | Opt-in C ABI (`libprism_native.dylib`) | **VERIFIED** via CMake + `ctest` (`JPEG`/`WebP`/`TIFF`) |
 | **Linux (x86_64 / aarch64)** | Supported | Opt-in C ABI (`libprism_native.so`) | Probe in CI; ABI defined |
 | **Windows (x86_64)** | Supported | Opt-in C ABI (`prism_native.dll`) | Probe in CI; ABI defined |
 | **WASM (`wasm32-*`) & Freestanding** | Supported | Unsupported (`CodecUnavailableError` by design; dynamic libraries unavailable) | Enforced by contract |

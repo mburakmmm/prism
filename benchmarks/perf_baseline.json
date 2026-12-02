@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "recorded_at": "2026-12-02",
-  "phase": "F15 (v0.9.9 RC)",
+  "phase": "F20 (v1.4.0 — Span Hot-Loop Optimization)",
   "environment": {
     "os": "macOS arm64 (Apple Silicon)",
     "compiler": "noxc 2.2.145",
@@ -13,78 +13,78 @@
       "scenario": "ppm_encode_128x128",
       "dimensions": "128x128",
       "iterations": 8,
-      "llvm": { "p50_us": 1270, "mean_us": 1293, "ops_sec": 787 },
-      "qbe": { "p50_us": 1367, "mean_us": 1379, "ops_sec": 731 }
+      "llvm": { "p50_us": 931, "mean_us": 930, "ops_sec": 1074 },
+      "qbe": { "p50_us": 1347, "mean_us": 1283, "ops_sec": 742 }
     },
     {
       "scenario": "ppm_decode_128x128",
       "dimensions": "128x128",
       "iterations": 8,
-      "llvm": { "p50_us": 299, "mean_us": 302, "ops_sec": 3344 },
-      "qbe": { "p50_us": 372, "mean_us": 371, "ops_sec": 2688 }
+      "llvm": { "p50_us": 243, "mean_us": 241, "ops_sec": 4115 },
+      "qbe": { "p50_us": 362, "mean_us": 377, "ops_sec": 2762 }
     },
     {
       "scenario": "png_encode_128x128",
       "dimensions": "128x128",
       "iterations": 5,
-      "llvm": { "p50_us": 3369, "mean_us": 3320, "ops_sec": 296 },
-      "qbe": { "p50_us": 4096, "mean_us": 4204, "ops_sec": 244 }
+      "llvm": { "p50_us": 2715, "mean_us": 2708, "ops_sec": 368 },
+      "qbe": { "p50_us": 4084, "mean_us": 4162, "ops_sec": 244 }
     },
     {
       "scenario": "png_decode_128x128",
       "dimensions": "128x128",
       "iterations": 5,
-      "llvm": { "p50_us": 7550, "mean_us": 7354, "ops_sec": 132 },
-      "qbe": { "p50_us": 8170, "mean_us": 8198, "ops_sec": 122 }
+      "llvm": { "p50_us": 5463, "mean_us": 5423, "ops_sec": 183 },
+      "qbe": { "p50_us": 7410, "mean_us": 7353, "ops_sec": 134 }
     },
     {
       "scenario": "gif_encode_128x128",
       "dimensions": "128x128",
       "iterations": 5,
-      "llvm": { "p50_us": 2659, "mean_us": 2666, "ops_sec": 376 },
-      "qbe": { "p50_us": 2746, "mean_us": 2743, "ops_sec": 364 }
+      "llvm": { "p50_us": 1821, "mean_us": 1822, "ops_sec": 549 },
+      "qbe": { "p50_us": 2577, "mean_us": 2574, "ops_sec": 388 }
     },
     {
       "scenario": "gif_decode_128x128",
       "dimensions": "128x128",
       "iterations": 5,
-      "llvm": { "p50_us": 5666, "mean_us": 5714, "ops_sec": 176 },
-      "qbe": { "p50_us": 5711, "mean_us": 5724, "ops_sec": 175 }
+      "llvm": { "p50_us": 3390, "mean_us": 3491, "ops_sec": 294 },
+      "qbe": { "p50_us": 4744, "mean_us": 4807, "ops_sec": 210 }
     },
     {
       "scenario": "resize_bilinear_128_to_64",
       "dimensions": "128x128 -> 64x64",
       "iterations": 5,
-      "llvm": { "p50_us": 2109, "mean_us": 2114, "ops_sec": 474 },
-      "qbe": { "p50_us": 2270, "mean_us": 2362, "ops_sec": 440 }
+      "llvm": { "p50_us": 1427, "mean_us": 1417, "ops_sec": 700 },
+      "qbe": { "p50_us": 1807, "mean_us": 1908, "ops_sec": 553 }
     },
     {
       "scenario": "resize_lanczos3_128_to_64",
       "dimensions": "128x128 -> 64x64",
       "iterations": 5,
-      "llvm": { "p50_us": 15453, "mean_us": 15459, "ops_sec": 64 },
-      "qbe": { "p50_us": 17205, "mean_us": 17229, "ops_sec": 58 }
+      "llvm": { "p50_us": 10708, "mean_us": 10658, "ops_sec": 93 },
+      "qbe": { "p50_us": 15345, "mean_us": 15335, "ops_sec": 65 }
     },
     {
       "scenario": "gaussian_blur_128x128_r2",
       "dimensions": "128x128",
       "iterations": 5,
-      "llvm": { "p50_us": 17755, "mean_us": 17717, "ops_sec": 56 },
-      "qbe": { "p50_us": 19015, "mean_us": 18933, "ops_sec": 52 }
+      "llvm": { "p50_us": 5499, "mean_us": 5525, "ops_sec": 181 },
+      "qbe": { "p50_us": 8134, "mean_us": 8285, "ops_sec": 122 }
     },
     {
       "scenario": "composite_layers_128x128_4layers",
       "dimensions": "128x128 (4 x 64x64 layers)",
       "iterations": 5,
-      "llvm": { "p50_us": 19586, "mean_us": 19492, "ops_sec": 51 },
-      "qbe": { "p50_us": 20573, "mean_us": 20693, "ops_sec": 48 }
+      "llvm": { "p50_us": 12232, "mean_us": 12167, "ops_sec": 81 },
+      "qbe": { "p50_us": 17761, "mean_us": 17889, "ops_sec": 56 }
     },
     {
       "scenario": "batch_8x64x64_process",
       "dimensions": "8 x 64x64",
       "iterations": 5,
-      "llvm": { "p50_us": 21941, "mean_us": 22039, "ops_sec": 45 },
-      "qbe": { "p50_us": 26668, "mean_us": 27235, "ops_sec": 37 }
+      "llvm": { "p50_us": 14295, "mean_us": 14270, "ops_sec": 69 },
+      "qbe": { "p50_us": 22549, "mean_us": 22870, "ops_sec": 44 }
     }
   ]
 }

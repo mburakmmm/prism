@@ -20,10 +20,19 @@ Optional native codec backends (JPEG via `libjpeg-turbo`, WebP via `libwebp`, TI
    - Native errors never cross ABI boundaries as C++ exceptions or `longjmp`; every status uses `PrismNativeStatus` and a fixed 256-byte `PrismNativeError.message` buffer.
    - NOX classes, `list`, and `Optional` values are never passed directly across `extern def`.
 
-## Building Opt-In Native Shims (Future Hosted Extensions)
+## Building Opt-In Native Shims (`v1.4.0+`)
 
 When linking an opt-in native shim on hosted desktop/server platforms:
 
-1. Compile against `native/include/prism_native_abi.h`.
-2. Wrap C entrypoints in a thin shared library (`libprism_native`) linked against audited `libjpeg-turbo` / `libwebp` / `libtiff`.
+1. Compile [`bindings/prism_native_shim.c`](bindings/prism_native_shim.c) against [`include/prism_native_abi.h`](include/prism_native_abi.h) via CMake + `pkg-config`:
+   ```bash
+   cmake -S native -B native/build
+   cmake --build native/build
+   ctest --test-dir native/build --output-on-failure
+   ```
+   Or via Zig (`native/build.zig`):
+   ```bash
+   cd native && zig build -Djpeg=true -Dwebp=true -Dtiff=true
+   ```
+2. This produces `libprism_native` linked against audited `libjpeg-turbo` / `libwebp` / `libtiff`.
 3. Never enable native dynamic loading on `wasm32-*` or `--profile freestanding` targets.

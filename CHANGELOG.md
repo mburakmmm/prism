@@ -2,6 +2,16 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [1.4.0] — 2026-12-02 (Phase F20 — Opt-In Native Codec C Shims & Performance Optimization)
+
+### Added
+
+- `native/`: Opt-in C11 shim implementation [`native/bindings/prism_native_shim.c`](native/bindings/prism_native_shim.c) implementing [`native/include/prism_native_abi.h`](native/include/prism_native_abi.h) (`libjpeg-turbo`, `libwebp`, `libtiff`), [`native/CMakeLists.txt`](native/CMakeLists.txt), [`native/build.zig`](native/build.zig), and CTest ABI suite [`native/tests/prism_native_test.c`](native/tests/prism_native_test.c) (JPEG, WebP, and TIFF encode/decode round-trips, `setjmp` corrupt recovery, and resource limit checks verified).
+- `core/storage.nox`: Added `PixelStorage.row_span(y: int) -> Span` and optimized `fill_all` & `copy_tight_bytes` with `Span` row access.
+- `filters/gaussian.nox` & `filters/convolution.nox`: Replaced per-tap `Pixel` allocations with `Span` row access (`3.23×` faster LLVM `gaussian_blur_128x128_r2` vs. `v0.9.9`).
+- `pipeline/streaming.nox`: Extended `StreamImageReader` and `StreamImageWriter.create_format` to support 24/32-bit BMP and 8-bit PNG scanline streaming alongside PPM/PGM.
+- `tests/unit/streaming_span_test.nox`: Unit and round-trip tests for `row_span`, `Span` filters, and BMP/PNG scanline streaming verified on LLVM and QBE (22/22 suites).
+
 ## [1.3.0] — 2026-12-02 (Phase F19 — Pure-NOX TrueType Font Rasterizer, Styled Strokes & Gradients)
 
 ### Added

@@ -1,0 +1,182 @@
+import nox.fs
+import nox.test
+from nox.buffer import Buffer, Span
+from codecs.bmp import decode_bmp, encode_bmp
+from codecs.png import decode_png, encode_png
+from core.errors import DimensionError
+from core.image import Image, MutableImage, new_image_with_format
+from core.limits import ResourceLimits
+from core.options import DecodeOptions, EncodeOptions
+from core.pixel import Pixel, PixelFormat
+from filters.convolution import convolve
+from filters.gaussian import gaussian_blur
+from pipeline.streaming import StreamImageReader, StreamImageWriter
+from transforms.border import BorderMode
+
+def _cleanup(path: str) -> None:
+    if nox.fs.exists(path):
+        nox.fs.remove_file(path)
+
+def _build_pattern_image(w: int, h: int, fmt: PixelFormat) -> Image:
+    lim: ResourceLimits = ResourceLimits.default()
+    mut: MutableImage = MutableImage.create(w, h, fmt, Pixel.transparent(), lim)
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            r: int = (x * 29 + y * 13) & 255
+            g: int = (y * 37 + x * 7) & 255
+            b: int = ((x + y) * 19 + 41) & 255
+            a: int = 255
+            if fmt == PixelFormat.RGBA8:
+                a = 128 + ((x * 11 + y * 5) & 127)
+            if fmt == PixelFormat.GRAY8:
+                mut.set_pixel(x, y, Pixel.rgba(r, r, r, 255))
+            else:
+                mut.set_pixel(x, y, Pixel.rgba(r, g, b, a))
+            x = x + 1
+        y = y + 1
+    return mut.to_image()
+
+def _assert_images_equal(a: Image, b: Image, label: str) -> None:
+    nox.test.assert_eq_int(a.width(), b.width(), label + " width")
+    nox.test.assert_eq_int(a.height(), b.height(), label + " height")
+    nox.test.assert_true(a.pixel_format() == b.pixel_format(), label + " format")
+    y: int = 0
+    while y < a.height():
+        x: int = 0
+        while x < a.width():
+            pa: Pixel = a.get_pixel(x, y)
+            pb: Pixel = b.get_pixel(x, y)
+            nox.test.assert_eq_int(pa.r, pb.r, label + " r")
+            nox.test.assert_eq_int(pa.g, pb.g, label + " g")
+            nox.test.assert_eq_int(pa.b, pb.b, label + " b")
+            nox.test.assert_eq_int(pa.a, pb.a, label + " a")
+            x = x + 1
+        y = y + 1
+
+def test_row_span_and_fill_all() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    img: Image = new_image_with_format(7, 5, PixelFormat.RGB8, Pixel.rgb(12, 34, 56), lim)
+    sp: Span = img.store.row_span(2)
+    nox.test.assert_eq_int(sp.len(), 21, "row_span length 7*3")
+    nox.test.assert_eq_int(int(sp.get(0)), 12, "row_span r")
+    nox.test.assert_eq_int(int(sp.get(1)), 34, "row_span g")
+    nox.test.assert_eq_int(int(sp.get(2)), 56, "row_span b")
+
+    oob: bool = False
+    try:
+        img.store.row_span(5)
+    except DimensionError:
+        oob = True
+    nox.test.assert_true(oob, "row_span out-of-bounds must raise DimensionError")
+
+def test_span_filters_all_formats() -> None:
+    fmts: list[PixelFormat] = [PixelFormat.GRAY8, PixelFormat.RGB8, PixelFormat.RGBA8]
+    modes: list[BorderMode] = [BorderMode.CLAMP, BorderMode.MIRROR, BorderMode.WRAP, BorderMode.CONSTANT]
+    fi: int = 0
+    while fi < len(fmts):
+        img: Image = _build_pattern_image(9, 7, fmts[fi])
+        mi: int = 0
+        while mi < len(modes):
+            blurred: Image = gaussian_blur(img, 1.2, 2, modes[mi])
+            nox.test.assert_eq_int(blurred.width(), 9, "blur width")
+            nox.test.assert_eq_int(blurred.height(), 7, "blur height")
+            conv: Image = convolve(img, [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0], 3, 3, 1.0, 0.0, modes[mi])
+            nox.test.assert_eq_int(conv.width(), 9, "convolve width")
+            nox.test.assert_eq_int(conv.height(), 7, "convolve height")
+            mi = mi + 1
+        fi = fi + 1
+
+def test_bmp_and_png_streaming_roundtrip() -> None:
+    if not nox.fs.exists("tests/tmp"):
+        nox.fs.create_dir_all("tests/tmp")
+
+    eopt: EncodeOptions = EncodeOptions.default()
+    eopt.overwrite = True
+    dopt: DecodeOptions = DecodeOptions.default()
+
+    # 1. BMP 24-bit & 32-bit streaming write -> streaming read -> decode_bmp parity
+    bmp_fmts: list[PixelFormat] = [PixelFormat.RGB8, PixelFormat.RGBA8]
+    bi: int = 0
+    while bi < len(bmp_fmts):
+        fmt_b: PixelFormat = bmp_fmts[bi]
+        src_b: Image = _build_pattern_image(11, 8, fmt_b)
+        bpath: str = "tests/tmp/stream_f20_" + str(bi) + ".bmp"
+        _cleanup(bpath)
+
+        with StreamImageWriter.create_format(bpath, 11, 8, fmt_b, "bmp", eopt) as sw:
+            sw.write_scanline_strip(src_b.crop(0, 0, 11, 3))
+            sw.write_scanline_strip(src_b.crop(0, 3, 11, 5))
+            sw.commit()
+
+        raw_bmp: str = nox.fs.read_to_string(bpath)
+        decoded_bmp: Image = decode_bmp(nox.bytes.from_str(raw_bmp), dopt)
+        _assert_images_equal(src_b, decoded_bmp, "bmp stream write vs decode_bmp")
+
+        with StreamImageReader.open(bpath, dopt) as sr:
+            s0: Image = sr.read_scanline_strip(3)
+            s1: Image = sr.read_scanline_strip(5)
+            nox.test.assert_true(not sr.has_more_rows(), "bmp stream EOF")
+            _assert_images_equal(src_b.crop(0, 0, 11, 3), s0, "bmp stream strip 0")
+            _assert_images_equal(src_b.crop(0, 3, 11, 5), s1, "bmp stream strip 1")
+        _cleanup(bpath)
+        bi = bi + 1
+
+    # 2. Bottom-up BMP generated by encode_bmp -> StreamImageReader.open
+    bu_src: Image = _build_pattern_image(7, 6, PixelFormat.RGB8)
+    bu_buf: Buffer = encode_bmp(bu_src, eopt)
+    bu_path: str = "tests/tmp/stream_f20_bottomup.bmp"
+    _cleanup(bu_path)
+    nox.fs.write_string_atomic(bu_path, nox.bytes.to_str(bu_buf))
+    with StreamImageReader.open(bu_path, dopt) as sr_bu:
+        st_bu0: Image = sr_bu.read_scanline_strip(2)
+        st_bu1: Image = sr_bu.read_scanline_strip(4)
+        _assert_images_equal(bu_src.crop(0, 0, 7, 2), st_bu0, "bottomup bmp strip 0")
+        _assert_images_equal(bu_src.crop(0, 2, 7, 4), st_bu1, "bottomup bmp strip 1")
+    _cleanup(bu_path)
+
+    # 3. PNG GRAY8, RGB8, RGBA8 streaming write -> streaming read -> decode_png parity
+    png_fmts: list[PixelFormat] = [PixelFormat.GRAY8, PixelFormat.RGB8, PixelFormat.RGBA8]
+    pi: int = 0
+    while pi < len(png_fmts):
+        fmt_p: PixelFormat = png_fmts[pi]
+        src_p: Image = _build_pattern_image(10, 7, fmt_p)
+        ppath: str = "tests/tmp/stream_f20_" + str(pi) + ".png"
+        _cleanup(ppath)
+
+        with StreamImageWriter.create_format(ppath, 10, 7, fmt_p, "png", eopt) as sw_p:
+            sw_p.write_scanline_strip(src_p.crop(0, 0, 10, 4))
+            sw_p.write_scanline_strip(src_p.crop(0, 4, 10, 3))
+            sw_p.commit()
+
+        raw_png: str = nox.fs.read_to_string(ppath)
+        decoded_png: Image = decode_png(nox.bytes.from_str(raw_png), dopt)
+        _assert_images_equal(src_p, decoded_png, "png stream write vs decode_png")
+
+        with StreamImageReader.open(ppath, dopt) as sr_p:
+            p0: Image = sr_p.read_scanline_strip(2)
+            p1: Image = sr_p.read_scanline_strip(5)
+            nox.test.assert_true(not sr_p.has_more_rows(), "png stream EOF")
+            _assert_images_equal(src_p.crop(0, 0, 10, 2), p0, "png stream strip 0")
+            _assert_images_equal(src_p.crop(0, 2, 10, 5), p1, "png stream strip 1")
+        _cleanup(ppath)
+        pi = pi + 1
+
+    # 4. Filtered PNG (encoded via encode_png with Paeth/Sub/Up/Avg) -> StreamImageReader.open
+    filt_src: Image = _build_pattern_image(12, 9, PixelFormat.RGBA8)
+    filt_buf: Buffer = encode_png(filt_src, eopt)
+    filt_path: str = "tests/tmp/stream_f20_filtered.png"
+    _cleanup(filt_path)
+    nox.fs.write_string_atomic(filt_path, nox.bytes.to_str(filt_buf))
+    with StreamImageReader.open(filt_path, dopt) as sr_f:
+        f0: Image = sr_f.read_scanline_strip(4)
+        f1: Image = sr_f.read_scanline_strip(5)
+        _assert_images_equal(filt_src.crop(0, 0, 12, 4), f0, "filtered png strip 0")
+        _assert_images_equal(filt_src.crop(0, 4, 12, 5), f1, "filtered png strip 1")
+    _cleanup(filt_path)
+
+test_row_span_and_fill_all()
+test_span_filters_all_formats()
+test_bmp_and_png_streaming_roundtrip()
+print("streaming_span_test-ok")

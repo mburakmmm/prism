@@ -1,7 +1,7 @@
 # Prism Public API Reference & SemVer 1.0.0 Contract
 
 > **Stable Entry Point:** [`prism.nox`](../prism.nox)  
-> **Active Version:** `1.3.0` (`PRISM_VERSION`)  
+> **Active Version:** `1.4.0` (`PRISM_VERSION`)  
 > **Compatibility Policy:** Semantic Versioning (`MAJOR.MINOR.PATCH`)
 
 ---
@@ -56,5 +56,5 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 ## 6. Animation, Pipeline, Streaming, CLI & Ecosystem Adapters
 
 - **Animation (`animation/*`):** `DisposalMethod`, `FrameBlend`, `Frame`, `Animation`, `Timeline`, `render_animation_frames`, `render_gif_frames`, `normalize_frame_delay_ms`, `probe_apng_frame_count`, `decode_apng_animation`, `encode_apng_animation`, `render_apng_frames`.
-- **Pipeline, Streaming & Parallel (`pipeline/*`):** `PipelineNode`, `PipelineGraph`, `ExecutionPlan`, `optimize_pipeline`, `execute_graph_eager`, `execute_plan`, `execute_pipeline`, `execute_pipeline_cached`, `PlanCache`, `execute_tiled_node`, `StreamImageReader`, `StreamImageWriter`, `SpillManager`, `execute_tiled_node_parallel`, `execute_pipeline_parallel`, `BatchProcessor`, `BatchResult`, `process_batch_images`.
+- **Pipeline, Streaming & Parallel (`pipeline/*`):** `PipelineNode`, `PipelineGraph`, `ExecutionPlan`, `optimize_pipeline`, `execute_graph_eager`, `execute_plan`, `execute_pipeline`, `execute_pipeline_cached`, `PlanCache`, `execute_tiled_node`, `StreamImageReader` (`PPM`/`PGM`/`BMP`/`PNG`), `StreamImageWriter` (`create`, `create_format`), `SpillManager`, `execute_tiled_node_parallel`, `execute_pipeline_parallel`, `BatchProcessor`, `BatchResult`, `process_batch_images`.
 - **CLI & Ecosystem (`cli/*`, `adapters/*`):** `CliCommand`, `CliArgs`, `CliResult`, `parse_cli_args`, `run_cli`, `NyxUploadPolicy`, `NyxUploadedImage`, `validate_and_decode_upload`, `generate_responsive_variants`, `create_avatar_variant`, `save_upload_confined`, `AetherMediaErrorCode`, `AetherImageRequest`, `AetherImageResponse`, `handle_aether_image_request`, `EmberImageJob`, `EmberJobResult`, `execute_ember_job`, `AuraSurfaceBuffer`, `image_to_aura_surface`, `aura_surface_to_image`, `build_aura_preview`, `HttpFetchPolicy`, `validate_remote_image_url`, `fetch_remote_image_bytes`, `fetch_remote_image`.

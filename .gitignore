@@ -11,6 +11,9 @@
 *.wasm
 /prism_bin
 /build/
+/native/build/
+/native/zig-out/
+/native/.zig-cache/
 /dist/
 /tmp/
 *.nox-tmp

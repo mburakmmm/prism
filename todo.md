@@ -590,9 +590,9 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 - [x] **Çıkış Kapısı:** Gömülü açık lisanslı/sentetik test TTF fixture'ı ile deterministik metin ve vektör golden testleri yeşil (`tests/unit/ttf_vector_test.nox`, 21/21 test suite).
 
 ### Faz F20 — `v1.4.0`: Opt-In Native Codec C Shims & Performans Optimizasyonu
-- [ ] `native/bindings/`: `libjpeg-turbo`, `libwebp` ve `libtiff` için opt-in C shim implementasyonu (`native/include/prism_native_abi.h` sözleşmesine göre), bellek bütçesi ve CMake/Zig derleme betiği.
-- [ ] `core/storage.nox` & `filters/`: Sıcak döngülerde `Span` tabanlı satır erişimi ve `pipeline/streaming.nox` için PNG/BMP satır akışı (scanline streaming) desteği.
-- [ ] **Çıkış Kapısı:** Native shim testleri + `benchmarks/scripts/run_benchmarks.nox` ile önceki sürüme göre ölçülü hızlanma raporu (`docs/performance.md`).
+- [x] `native/bindings/`: `libjpeg-turbo`, `libwebp` ve `libtiff` için opt-in C shim implementasyonu (`native/include/prism_native_abi.h` sözleşmesine göre), bellek bütçesi ve CMake/Zig derleme betiği (`native/CMakeLists.txt`, `native/build.zig`, `native/tests/prism_native_test.c`).
+- [x] `core/storage.nox` & `filters/`: Sıcak döngülerde `Span` tabanlı satır erişimi (`row_span`) ve `pipeline/streaming.nox` için PNG/BMP satır akışı (scanline streaming) desteği.
+- [x] **Çıkış Kapısı:** Native shim testleri (`ctest` 1/1 yeşil) + `benchmarks/scripts/run_benchmarks.nox` ile önceki sürüme göre ölçülü hızlanma raporu (`docs/performance.md`, LLVM `gaussian_blur` `3.23x` hızlanma) ve 22/22 test suite yeşil.
 
 ### Faz F21 — `v1.5.0`: Perspektif, Akıllı Kırpma & İleri Görüntü Analizi
 - [ ] `transforms/perspective.nox`: 3×3 homografi matrisi (`PerspectiveMatrix3x3`, terslenebilirlik/singularity doğrulaması) ve perspektif warp.
@@ -1172,4 +1172,32 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   noxc test --backend qbe
   => 21 passed, 0 failed (21 total, including ttf_vector_test-ok)
+  ```
+
+### Faz F20 (`v1.4.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon), AppleClang 21.0, CMake + `pkg-config` (`libjpeg 3.2.1`, `libwebp 1.6.0`, `libtiff-4 4.7.2`).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  cmake -S native -B native/build && cmake --build native/build && ctest --test-dir native/build --output-on-failure
+  => Prism Native Codecs: JPEG=1, WebP=1, TIFF=1
+  => 1/1 Test #1: prism_native_abi_test ............ Passed
+
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding core/storage.nox
+  noxc check --profile freestanding filters/gaussian.nox
+  noxc check --profile freestanding filters/convolution.nox
+  => 0 type errors
+
+  noxc test
+  => 22 passed, 0 failed (22 total, including streaming_span_test-ok)
+
+  noxc test --backend qbe
+  => 22 passed, 0 failed (22 total, including streaming_span_test-ok)
+
+  noxc run benchmarks/scripts/run_benchmarks.nox
+  => gaussian_blur_128x128_r2 p50_us=5499 (3.23x speedup vs v0.9.9)
+  noxc run --backend qbe benchmarks/scripts/run_benchmarks.nox
+  => gaussian_blur_128x128_r2 p50_us=8134 (2.34x speedup vs v0.9.9)
   ```

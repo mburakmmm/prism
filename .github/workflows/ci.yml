@@ -98,6 +98,8 @@ jobs:
           noxc check --profile freestanding draw/shapes.nox
           noxc check --profile freestanding draw/paths.nox
           noxc check --profile freestanding draw/text.nox
+          noxc check --profile freestanding draw/ttf.nox
+          noxc check --profile freestanding draw/vector.nox
           noxc check --profile freestanding animation/frame.nox
           noxc check --profile freestanding animation/timeline.nox
           noxc check --profile freestanding animation/gif.nox

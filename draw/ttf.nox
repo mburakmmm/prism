@@ -1,0 +1,933 @@
+import nox.bytes
+import nox.mathx
+import nox.strings
+from nox.binary import BinaryWriter
+from nox.buffer import Buffer
+from core.errors import CorruptDataError, DimensionError
+from core.limits import ResourceLimits, checked_add, checked_mul
+from core.pixel import Pixel
+from draw.canvas import Canvas
+from draw.text import TextMetrics
+
+__all__: list[str] = ["TtfGlyphBitmap", "TtfFont", "parse_ttf_font", "rasterize_ttf_glyph", "measure_ttf_text", "draw_ttf_text", "build_minimal_test_ttf"]
+
+def _u16_be(data: Buffer, off: int) -> int:
+    return int(data.get(off)) << 8 | int(data.get(off + 1))
+
+def _s16_be(data: Buffer, off: int) -> int:
+    v: int = _u16_be(data, off)
+    if v >= 32768:
+        return v - 65536
+    return v
+
+def _u32_be(data: Buffer, off: int) -> int:
+    return (int(data.get(off)) << 24 | int(data.get(off + 1)) << 16 | int(data.get(off + 2)) << 8 | int(data.get(off + 3))) & 4294967295
+
+def _tag4(data: Buffer, off: int) -> str:
+    b: Buffer = Buffer(4)
+    b.set(0, data.get(off))
+    b.set(1, data.get(off + 1))
+    b.set(2, data.get(off + 2))
+    b.set(3, data.get(off + 3))
+    return nox.bytes.to_str(b)
+
+def _write_tag4(bw: BinaryWriter, tag: str) -> None:
+    tb: Buffer = nox.bytes.from_str(tag)
+    bw.write_u8(tb.get(0))
+    bw.write_u8(tb.get(1))
+    bw.write_u8(tb.get(2))
+    bw.write_u8(tb.get(3))
+
+class _TtfOutline:
+    num_contours: int
+    end_pts: list[int]
+    xs: list[int]
+    ys: list[int]
+    on_curve: list[bool]
+
+    def __init__(self, num_contours: int, end_pts: list[int], xs: list[int], ys: list[int], on_curve: list[bool]) -> None:
+        self.num_contours = num_contours
+        self.end_pts = end_pts
+        self.xs = xs
+        self.ys = ys
+        self.on_curve = on_curve
+
+class TtfGlyphBitmap:
+    """Anti-aliased 8-bit alpha coverage bitmap for a rasterized TrueType glyph."""
+
+    width: int
+    height: int
+    bearing_x: int
+    bearing_y: int
+    advance_px: int
+    coverage: Buffer
+
+    def __init__(self, width: int, height: int, bearing_x: int, bearing_y: int, advance_px: int, coverage: Buffer) -> None:
+        self.width = width
+        self.height = height
+        self.bearing_x = bearing_x
+        self.bearing_y = bearing_y
+        self.advance_px = advance_px
+        self.coverage = coverage
+
+class TtfFont:
+    """Parsed TrueType SFNT font with cmap, hmtx, loca, glyf, and optional kern tables."""
+
+    units_per_em: int
+    ascent: int
+    descent: int
+    line_gap: int
+    num_glyphs: int
+    index_to_loc_format: int
+    advance_widths: list[int]
+    left_side_bearings: list[int]
+    cmap_cps: list[int]
+    cmap_gids: list[int]
+    kern_left: list[int]
+    kern_right: list[int]
+    kern_val: list[int]
+    loca_offsets: list[int]
+    glyf_offset: int
+    glyf_length: int
+    raw_data: Buffer
+
+    def __init__(self, units_per_em: int, ascent: int, descent: int, line_gap: int, num_glyphs: int, index_to_loc_format: int, advance_widths: list[int], left_side_bearings: list[int], cmap_cps: list[int], cmap_gids: list[int], kern_left: list[int], kern_right: list[int], kern_val: list[int], loca_offsets: list[int], glyf_offset: int, glyf_length: int, raw_data: Buffer) -> None:
+        self.units_per_em = units_per_em
+        self.ascent = ascent
+        self.descent = descent
+        self.line_gap = line_gap
+        self.num_glyphs = num_glyphs
+        self.index_to_loc_format = index_to_loc_format
+        self.advance_widths = advance_widths
+        self.left_side_bearings = left_side_bearings
+        self.cmap_cps = cmap_cps
+        self.cmap_gids = cmap_gids
+        self.kern_left = kern_left
+        self.kern_right = kern_right
+        self.kern_val = kern_val
+        self.loca_offsets = loca_offsets
+        self.glyf_offset = glyf_offset
+        self.glyf_length = glyf_length
+        self.raw_data = raw_data
+
+    def glyph_index(self, cp: int) -> int:
+        i: int = 0
+        n: int = len(self.cmap_cps)
+        while i < n:
+            if self.cmap_cps[i] == cp:
+                return self.cmap_gids[i]
+            i += 1
+        return 0
+
+    def advance_width(self, gid: int) -> int:
+        if gid < 0 or gid >= len(self.advance_widths):
+            return self.units_per_em // 2
+        return self.advance_widths[gid]
+
+    def kerning(self, left_gid: int, right_gid: int) -> int:
+        i: int = 0
+        n: int = len(self.kern_left)
+        while i < n:
+            if self.kern_left[i] == left_gid and self.kern_right[i] == right_gid:
+                return self.kern_val[i]
+            i += 1
+        return 0
+
+def _find_table(tags: list[str], offs: list[int], lens: list[int], target: str) -> list[int]:
+    i: int = 0
+    while i < len(tags):
+        if tags[i] == target:
+            return [offs[i], lens[i]]
+        i += 1
+    return [-1, 0]
+
+def parse_ttf_font(data: Buffer, lim: ResourceLimits) -> TtfFont:
+    """Parse and validate a binary TrueType SFNT font Buffer under ResourceLimits."""
+    lim.validate_input_size(data.len())
+    total: int = data.len()
+    if total < 12:
+        raise CorruptDataError("TTF buffer shorter than 12-byte SFNT header")
+    sfnt_ver: int = _u32_be(data, 0)
+    if sfnt_ver != 65536 and sfnt_ver != 1953658213:
+        raise CorruptDataError("invalid SFNT version magic: " + str(sfnt_ver))
+    num_tables: int = _u16_be(data, 4)
+    if num_tables <= 0 or num_tables > 64:
+        raise CorruptDataError("TTF numTables out of bounds: " + str(num_tables))
+    dir_end: int = checked_add(12, checked_mul(num_tables, 16))
+    if dir_end > total:
+        raise CorruptDataError("TTF table directory truncated")
+
+    tags: list[str] = []
+    offs: list[int] = []
+    lens: list[int] = []
+    i: int = 0
+    while i < num_tables:
+        rec: int = 12 + i * 16
+        tname: str = _tag4(data, rec)
+        toff: int = _u32_be(data, rec + 8)
+        tlen: int = _u32_be(data, rec + 12)
+        tend: int = checked_add(toff, tlen)
+        if tend > total:
+            raise CorruptDataError("TTF table '" + tname + "' exceeds buffer bounds")
+        tags.append(tname)
+        offs.append(toff)
+        lens.append(tlen)
+        i += 1
+
+    head_t: list[int] = _find_table(tags, offs, lens, "head")
+    hhea_t: list[int] = _find_table(tags, offs, lens, "hhea")
+    maxp_t: list[int] = _find_table(tags, offs, lens, "maxp")
+    hmtx_t: list[int] = _find_table(tags, offs, lens, "hmtx")
+    cmap_t: list[int] = _find_table(tags, offs, lens, "cmap")
+    loca_t: list[int] = _find_table(tags, offs, lens, "loca")
+    glyf_t: list[int] = _find_table(tags, offs, lens, "glyf")
+    if head_t[0] < 0 or hhea_t[0] < 0 or maxp_t[0] < 0 or hmtx_t[0] < 0 or cmap_t[0] < 0 or loca_t[0] < 0 or glyf_t[0] < 0:
+        raise CorruptDataError("TTF missing required head/hhea/maxp/hmtx/cmap/loca/glyf table")
+    if head_t[1] < 54 or hhea_t[1] < 36 or maxp_t[1] < 6:
+        raise CorruptDataError("TTF head/hhea/maxp table truncated")
+
+    units_per_em: int = _u16_be(data, head_t[0] + 18)
+    if units_per_em <= 0:
+        raise CorruptDataError("TTF unitsPerEm must be positive")
+    idx_loc_fmt: int = _s16_be(data, head_t[0] + 50)
+
+    ascent: int = _s16_be(data, hhea_t[0] + 4)
+    descent: int = _s16_be(data, hhea_t[0] + 6)
+    line_gap: int = _s16_be(data, hhea_t[0] + 8)
+    num_hmetrics: int = _u16_be(data, hhea_t[0] + 34)
+
+    num_glyphs: int = _u16_be(data, maxp_t[0] + 4)
+    if num_glyphs <= 0 or num_glyphs > 65535:
+        raise CorruptDataError("TTF numGlyphs out of bounds")
+
+    # hmtx
+    adv_widths: list[int] = []
+    lsbs: list[int] = []
+    if hmtx_t[1] < num_hmetrics * 4:
+        raise CorruptDataError("TTF hmtx truncated")
+    last_adv: int = 0
+    g: int = 0
+    while g < num_glyphs:
+        if g < num_hmetrics:
+            last_adv = _u16_be(data, hmtx_t[0] + g * 4)
+            adv_widths.append(last_adv)
+            lsbs.append(_s16_be(data, hmtx_t[0] + g * 4 + 2))
+        else:
+            adv_widths.append(last_adv)
+            lsb_off: int = hmtx_t[0] + num_hmetrics * 4 + (g - num_hmetrics) * 2
+            if lsb_off + 2 <= hmtx_t[0] + hmtx_t[1]:
+                lsbs.append(_s16_be(data, lsb_off))
+            else:
+                lsbs.append(0)
+        g += 1
+
+    # loca
+    loca_offsets: list[int] = []
+    if idx_loc_fmt == 0:
+        if loca_t[1] < (num_glyphs + 1) * 2:
+            raise CorruptDataError("TTF short loca table truncated")
+        li: int = 0
+        while li <= num_glyphs:
+            loca_offsets.append(_u16_be(data, loca_t[0] + li * 2) * 2)
+            li += 1
+    else:
+        if loca_t[1] < (num_glyphs + 1) * 4:
+            raise CorruptDataError("TTF long loca table truncated")
+        li2: int = 0
+        while li2 <= num_glyphs:
+            loca_offsets.append(_u32_be(data, loca_t[0] + li2 * 4))
+            li2 += 1
+
+    # cmap (prefer Format 4, fallback Format 0)
+    cmap_cps: list[int] = []
+    cmap_gids: list[int] = []
+    if cmap_t[1] < 4:
+        raise CorruptDataError("TTF cmap truncated")
+    num_sub: int = _u16_be(data, cmap_t[0] + 2)
+    f4_off: int = -1
+    f0_off: int = -1
+    si: int = 0
+    while si < num_sub and cmap_t[0] + 4 + (si + 1) * 8 <= cmap_t[0] + cmap_t[1]:
+        sub_off: int = cmap_t[0] + _u32_be(data, cmap_t[0] + 4 + si * 8 + 4)
+        if sub_off + 2 <= total:
+            fmt_c: int = _u16_be(data, sub_off)
+            if fmt_c == 4 and f4_off < 0:
+                f4_off = sub_off
+            elif fmt_c == 0 and f0_off < 0:
+                f0_off = sub_off
+        si += 1
+
+    if f4_off >= 0 and f4_off + 14 <= total:
+        seg_count_x2: int = _u16_be(data, f4_off + 6)
+        seg_count: int = seg_count_x2 // 2
+        end_base: int = f4_off + 14
+        start_base: int = end_base + seg_count_x2 + 2
+        delta_base: int = start_base + seg_count_x2
+        range_base: int = delta_base + seg_count_x2
+        if range_base + seg_count_x2 <= total:
+            s: int = 0
+            while s < seg_count:
+                end_c: int = _u16_be(data, end_base + s * 2)
+                start_c: int = _u16_be(data, start_base + s * 2)
+                id_delta: int = _s16_be(data, delta_base + s * 2)
+                id_range_off: int = _u16_be(data, range_base + s * 2)
+                if start_c != 65535 and end_c >= start_c and end_c - start_c <= 4096:
+                    c: int = start_c
+                    while c <= end_c:
+                        gid: int = 0
+                        if id_range_off == 0:
+                            gid = c + id_delta & 65535
+                        else:
+                            g_addr: int = range_base + s * 2 + id_range_off + (c - start_c) * 2
+                            if g_addr + 2 <= total:
+                                raw_g: int = _u16_be(data, g_addr)
+                                if raw_g != 0:
+                                    gid = raw_g + id_delta & 65535
+                        if gid != 0:
+                            cmap_cps.append(c)
+                            cmap_gids.append(gid)
+                        c += 1
+                s += 1
+    elif f0_off >= 0 and f0_off + 262 <= total:
+        c0: int = 0
+        while c0 < 256:
+            gid0: int = int(data.get(f0_off + 6 + c0))
+            if gid0 != 0:
+                cmap_cps.append(c0)
+                cmap_gids.append(gid0)
+            c0 += 1
+
+    # optional kern (Format 0)
+    k_left: list[int] = []
+    k_right: list[int] = []
+    k_val: list[int] = []
+    kern_t: list[int] = _find_table(tags, offs, lens, "kern")
+    if kern_t[0] >= 0 and kern_t[1] >= 18:
+        n_ktables: int = _u16_be(data, kern_t[0] + 2)
+        if n_ktables >= 1:
+            sub_len: int = _u16_be(data, kern_t[0] + 6)
+            cov: int = _u16_be(data, kern_t[0] + 8)
+            if cov >> 8 == 0 and kern_t[0] + 18 <= total:
+                n_pairs: int = _u16_be(data, kern_t[0] + 10)
+                pi: int = 0
+                while pi < n_pairs and kern_t[0] + 18 + (pi + 1) * 6 <= kern_t[0] + kern_t[1]:
+                    p_off: int = kern_t[0] + 18 + pi * 6
+                    k_left.append(_u16_be(data, p_off))
+                    k_right.append(_u16_be(data, p_off + 2))
+                    k_val.append(_s16_be(data, p_off + 4))
+                    pi += 1
+
+    return TtfFont(units_per_em, ascent, descent, line_gap, num_glyphs, idx_loc_fmt, adv_widths, lsbs, cmap_cps, cmap_gids, k_left, k_right, k_val, loca_offsets, glyf_t[0], glyf_t[1], data)
+
+def _decode_simple_glyph(font: TtfFont, gid: int) -> _TtfOutline:
+    empty_ep: list[int] = []
+    empty_xy: list[int] = []
+    empty_oc: list[bool] = []
+    if gid < 0 or gid >= font.num_glyphs:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+    start_rel: int = font.loca_offsets[gid]
+    end_rel: int = font.loca_offsets[gid + 1]
+    if end_rel <= start_rel:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+    g_off: int = font.glyf_offset + start_rel
+    g_end: int = font.glyf_offset + end_rel
+    if g_end > font.glyf_offset + font.glyf_length or g_off + 10 > g_end:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+
+    n_cont: int = _s16_be(font.raw_data, g_off)
+    if n_cont <= 0:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+    if g_off + 10 + n_cont * 2 + 2 > g_end:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+
+    end_pts: list[int] = []
+    c: int = 0
+    while c < n_cont:
+        end_pts.append(_u16_be(font.raw_data, g_off + 10 + c * 2))
+        c += 1
+    num_pts: int = end_pts[n_cont - 1] + 1
+    inst_len: int = _u16_be(font.raw_data, g_off + 10 + n_cont * 2)
+    pos: int = g_off + 10 + n_cont * 2 + 2 + inst_len
+    if pos > g_end:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+
+    flags: list[int] = []
+    on_curve: list[bool] = []
+    while len(flags) < num_pts and pos < g_end:
+        fl: int = int(font.raw_data.get(pos))
+        pos += 1
+        flags.append(fl)
+        on_curve.append(fl & 1 != 0)
+        if fl & 8 != 0 and pos < g_end:
+            rep: int = int(font.raw_data.get(pos))
+            pos += 1
+            ri: int = 0
+            while ri < rep and len(flags) < num_pts:
+                flags.append(fl)
+                on_curve.append(fl & 1 != 0)
+                ri += 1
+
+    if len(flags) < num_pts:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+
+    xs: list[int] = []
+    cur_x: int = 0
+    pi: int = 0
+    while pi < num_pts:
+        fl_x: int = flags[pi]
+        dx: int = 0
+        if fl_x & 2 != 0:
+            if pos >= g_end:
+                break
+            b_x: int = int(font.raw_data.get(pos))
+            pos += 1
+            if fl_x & 16 != 0:
+                dx = b_x
+            else:
+                dx = -b_x
+        else:
+            if fl_x & 16 == 0:
+                if pos + 2 > g_end:
+                    break
+                dx = _s16_be(font.raw_data, pos)
+                pos += 2
+        cur_x += dx
+        xs.append(cur_x)
+        pi += 1
+
+    ys: list[int] = []
+    cur_y: int = 0
+    pi = 0
+    while pi < num_pts:
+        fl_y: int = flags[pi]
+        dy: int = 0
+        if fl_y & 4 != 0:
+            if pos >= g_end:
+                break
+            b_y: int = int(font.raw_data.get(pos))
+            pos += 1
+            if fl_y & 32 != 0:
+                dy = b_y
+            else:
+                dy = -b_y
+        else:
+            if fl_y & 32 == 0:
+                if pos + 2 > g_end:
+                    break
+                dy = _s16_be(font.raw_data, pos)
+                pos += 2
+        cur_y += dy
+        ys.append(cur_y)
+        pi += 1
+
+    if len(xs) < num_pts or len(ys) < num_pts:
+        return _TtfOutline(0, empty_ep, empty_xy, empty_xy, empty_oc)
+    return _TtfOutline(n_cont, end_pts, xs, ys, on_curve)
+
+def _flatten_contour_edges(outline: _TtfOutline, scale: float, x0_f: float, y_top_f: float, ex0: list[float], ey0: list[float], ex1: list[float], ey1: list[float]) -> None:
+    start_idx: int = 0
+    ci: int = 0
+    while ci < outline.num_contours:
+        end_idx: int = outline.end_pts[ci]
+        cnt: int = end_idx - start_idx + 1
+        if cnt >= 2:
+            # Build closed polygon points (flattening quadratic Beziers when off-curve points appear)
+            pxs: list[float] = []
+            pys: list[float] = []
+            k: int = 0
+            while k < cnt:
+                idx: int = start_idx + k
+                px_v: float = float(outline.xs[idx]) * scale - x0_f
+                py_v: float = y_top_f - float(outline.ys[idx]) * scale
+                if outline.on_curve[idx]:
+                    pxs.append(px_v)
+                    pys.append(py_v)
+                else:
+                    prev_i: int = start_idx + (k - 1 + cnt) % cnt
+                    next_i: int = start_idx + (k + 1) % cnt
+                    p0x: float = (float(outline.xs[prev_i]) * scale - x0_f + px_v) * 0.5
+                    p0y: float = (y_top_f - float(outline.ys[prev_i]) * scale + py_v) * 0.5
+                    if outline.on_curve[prev_i]:
+                        p0x = float(outline.xs[prev_i]) * scale - x0_f
+                        p0y = y_top_f - float(outline.ys[prev_i]) * scale
+                    p2x: float = (px_v + float(outline.xs[next_i]) * scale - x0_f) * 0.5
+                    p2y: float = (py_v + y_top_f - float(outline.ys[next_i]) * scale) * 0.5
+                    if outline.on_curve[next_i]:
+                        p2x = float(outline.xs[next_i]) * scale - x0_f
+                        p2y = y_top_f - float(outline.ys[next_i]) * scale
+                    seg: int = 1
+                    while seg <= 6:
+                        t: float = float(seg) / 6.0
+                        mt: float = 1.0 - t
+                        pxs.append(mt * mt * p0x + 2.0 * mt * t * px_v + t * t * p2x)
+                        pys.append(mt * mt * p0y + 2.0 * mt * t * py_v + t * t * p2y)
+                        seg += 1
+                k += 1
+
+            pn: int = len(pxs)
+            ei: int = 0
+            while ei < pn:
+                ni: int = (ei + 1) % pn
+                ex0.append(pxs[ei])
+                ey0.append(pys[ei])
+                ex1.append(pxs[ni])
+                ey1.append(pys[ni])
+                ei += 1
+        start_idx = end_idx + 1
+        ci += 1
+
+def rasterize_ttf_glyph(font: TtfFont, glyph_id: int, pixel_size: float) -> TtfGlyphBitmap:
+    """Rasterize a TrueType glyph at pixel_size into an 8-bit 4x4 supersampled coverage bitmap."""
+    if pixel_size <= 0.0:
+        raise DimensionError("rasterize_ttf_glyph pixel_size must be positive")
+    scale: float = pixel_size / float(font.units_per_em)
+    adv_px: int = int(nox.mathx.floor(float(font.advance_width(glyph_id)) * scale + 0.5))
+    outline: _TtfOutline = _decode_simple_glyph(font, glyph_id)
+    if outline.num_contours == 0 or len(outline.xs) == 0:
+        return TtfGlyphBitmap(0, 0, 0, 0, adv_px, Buffer(0))
+
+    min_x: int = outline.xs[0]
+    max_x: int = outline.xs[0]
+    min_y: int = outline.ys[0]
+    max_y: int = outline.ys[0]
+    i: int = 1
+    while i < len(outline.xs):
+        if outline.xs[i] < min_x:
+            min_x = outline.xs[i]
+        if outline.xs[i] > max_x:
+            max_x = outline.xs[i]
+        if outline.ys[i] < min_y:
+            min_y = outline.ys[i]
+        if outline.ys[i] > max_y:
+            max_y = outline.ys[i]
+        i += 1
+
+    bx: int = int(nox.mathx.floor(float(min_x) * scale)) - 1
+    by: int = int(nox.mathx.ceil(float(max_y) * scale)) + 1
+    rx: int = int(nox.mathx.ceil(float(max_x) * scale)) + 1
+    bot_y: int = int(nox.mathx.floor(float(min_y) * scale)) - 1
+    bw: int = rx - bx
+    bh: int = by - bot_y
+    if bw <= 0 or bh <= 0 or bw > 1024 or bh > 1024:
+        return TtfGlyphBitmap(0, 0, 0, 0, adv_px, Buffer(0))
+
+    ex0: list[float] = []
+    ey0: list[float] = []
+    ex1: list[float] = []
+    ey1: list[float] = []
+    _flatten_contour_edges(outline, scale, float(bx), float(by), ex0, ey0, ex1, ey1)
+
+    cov: Buffer = Buffer(bw * bh)
+    en: int = len(ex0)
+    py: int = 0
+    while py < bh:
+        px: int = 0
+        while px < bw:
+            hits: int = 0
+            sy_i: int = 0
+            while sy_i < 4:
+                sy: float = float(py) + (float(sy_i) + 0.5) * 0.25
+                sx_i: int = 0
+                while sx_i < 4:
+                    sx: float = float(px) + (float(sx_i) + 0.5) * 0.25
+                    winding: int = 0
+                    ei: int = 0
+                    while ei < en:
+                        y_a: float = ey0[ei]
+                        y_b: float = ey1[ei]
+                        if y_a <= sy and y_b > sy or y_b <= sy and y_a > sy:
+                            x_int: float = ex0[ei] + (sy - y_a) * (ex1[ei] - ex0[ei]) / (y_b - y_a)
+                            if x_int > sx:
+                                if y_a <= sy:
+                                    winding += 1
+                                else:
+                                    winding -= 1
+                        ei += 1
+                    if winding != 0:
+                        hits += 1
+                    sx_i += 1
+                sy_i += 1
+            alpha_v: int = hits * 255 // 16
+            cov.set(py * bw + px, u8(alpha_v))
+            px += 1
+        py += 1
+
+    return TtfGlyphBitmap(bw, bh, bx, by, adv_px, cov)
+
+def _utf8_codepoints(text: str) -> list[int]:
+    n: int = nox.strings.byte_len(text)
+    cps: list[int] = []
+    i: int = 0
+    while i < n:
+        b0: int = nox.strings.byte_at(text, i)
+        if b0 < 128:
+            cps.append(b0)
+            i += 1
+        elif b0 & 224 == 192 and i + 1 < n:
+            b1: int = nox.strings.byte_at(text, i + 1)
+            cps.append((b0 & 31) << 6 | b1 & 63)
+            i += 2
+        elif b0 & 240 == 224 and i + 2 < n:
+            b1b: int = nox.strings.byte_at(text, i + 1)
+            b2: int = nox.strings.byte_at(text, i + 2)
+            cps.append((b0 & 15) << 12 | (b1b & 63) << 6 | b2 & 63)
+            i += 3
+        elif b0 & 248 == 240 and i + 3 < n:
+            b1c: int = nox.strings.byte_at(text, i + 1)
+            b2c: int = nox.strings.byte_at(text, i + 2)
+            b3c: int = nox.strings.byte_at(text, i + 3)
+            cps.append((b0 & 7) << 18 | (b1c & 63) << 12 | (b2c & 63) << 6 | b3c & 63)
+            i += 4
+        else:
+            cps.append(65533)
+            i += 1
+    return cps
+
+def measure_ttf_text(font: TtfFont, text: str, pixel_size: float, max_width_px: int) -> TextMetrics:
+    """Measure multi-line bounding box of UTF-8 text rendered with a TtfFont."""
+    if pixel_size <= 0.0:
+        raise DimensionError("measure_ttf_text pixel_size must be positive")
+    scale: float = pixel_size / float(font.units_per_em)
+    line_h: int = int(nox.mathx.ceil(float(font.ascent - font.descent + font.line_gap) * scale))
+    if line_h < 1:
+        line_h = int(nox.mathx.ceil(pixel_size))
+
+    cps: list[int] = _utf8_codepoints(text)
+    cur_x: int = 0
+    max_w: int = 0
+    lines: int = 1
+    prev_gid: int = -1
+    i: int = 0
+    while i < len(cps):
+        cp: int = cps[i]
+        if cp == 10:
+            if cur_x > max_w:
+                max_w = cur_x
+            cur_x = 0
+            lines += 1
+            prev_gid = -1
+            i += 1
+            continue
+        gid: int = font.glyph_index(cp)
+        kern_px: int = 0
+        if prev_gid >= 0:
+            kern_px = int(nox.mathx.floor(float(font.kerning(prev_gid, gid)) * scale + 0.5))
+        adv_px: int = int(nox.mathx.floor(float(font.advance_width(gid)) * scale + 0.5))
+        if max_width_px > 0 and cur_x > 0 and cur_x + kern_px + adv_px > max_width_px:
+            if cur_x > max_w:
+                max_w = cur_x
+            cur_x = 0
+            lines += 1
+            kern_px = 0
+        cur_x += kern_px + adv_px
+        prev_gid = gid
+        i += 1
+    if cur_x > max_w:
+        max_w = cur_x
+    return TextMetrics(max_w, lines * line_h, lines, int(nox.mathx.floor(pixel_size + 0.5)), line_h)
+
+def draw_ttf_text(canvas: Canvas, font: TtfFont, text: str, x: int, y: int, pixel_size: float, color: Pixel, max_width_px: int) -> None:
+    """Render UTF-8 text onto Canvas using a TrueType font with anti-aliasing, kerning, and line wrap."""
+    if pixel_size <= 0.0:
+        raise DimensionError("draw_ttf_text pixel_size must be positive")
+    scale: float = pixel_size / float(font.units_per_em)
+    ascent_px: int = int(nox.mathx.ceil(float(font.ascent) * scale))
+    line_h: int = int(nox.mathx.ceil(float(font.ascent - font.descent + font.line_gap) * scale))
+    if line_h < 1:
+        line_h = int(nox.mathx.ceil(pixel_size))
+
+    cps: list[int] = _utf8_codepoints(text)
+    pen_x: int = x
+    baseline_y: int = y + ascent_px
+    prev_gid: int = -1
+
+    i: int = 0
+    while i < len(cps):
+        cp: int = cps[i]
+        if cp == 10:
+            pen_x = x
+            baseline_y += line_h
+            prev_gid = -1
+            i += 1
+            continue
+        gid: int = font.glyph_index(cp)
+        kern_px: int = 0
+        if prev_gid >= 0:
+            kern_px = int(nox.mathx.floor(float(font.kerning(prev_gid, gid)) * scale + 0.5))
+        adv_px: int = int(nox.mathx.floor(float(font.advance_width(gid)) * scale + 0.5))
+        if max_width_px > 0 and pen_x > x and pen_x - x + kern_px + adv_px > max_width_px:
+            pen_x = x
+            baseline_y += line_h
+            kern_px = 0
+
+        pen_x += kern_px
+        bm: TtfGlyphBitmap = rasterize_ttf_glyph(font, gid, pixel_size)
+        if bm.width > 0 and bm.height > 0:
+            gx0: int = pen_x + bm.bearing_x
+            gy0: int = baseline_y - bm.bearing_y
+            ry: int = 0
+            while ry < bm.height:
+                rx: int = 0
+                while rx < bm.width:
+                    cov: int = int(bm.coverage.get(ry * bm.width + rx))
+                    if cov > 0:
+                        eff_a: int = color.a * cov // 255
+                        if eff_a > 0:
+                            canvas.blend_pixel(gx0 + rx, gy0 + ry, Pixel.rgba(color.r, color.g, color.b, eff_a))
+                    rx += 1
+                ry += 1
+        pen_x += adv_px
+        prev_gid = gid
+        i += 1
+
+def _build_simple_glyph_bytes(contours_x: list[list[int]], contours_y: list[list[int]]) -> Buffer:
+    n_cont: int = len(contours_x)
+    if n_cont == 0:
+        return Buffer(0)
+    all_x: list[int] = []
+    all_y: list[int] = []
+    end_pts: list[int] = []
+    ci: int = 0
+    while ci < n_cont:
+        cx: list[int] = contours_x[ci]
+        cy: list[int] = contours_y[ci]
+        pi: int = 0
+        while pi < len(cx):
+            all_x.append(cx[pi])
+            all_y.append(cy[pi])
+            pi += 1
+        end_pts.append(len(all_x) - 1)
+        ci += 1
+
+    min_x: int = all_x[0]
+    max_x: int = all_x[0]
+    min_y: int = all_y[0]
+    max_y: int = all_y[0]
+    i: int = 1
+    while i < len(all_x):
+        if all_x[i] < min_x:
+            min_x = all_x[i]
+        if all_x[i] > max_x:
+            max_x = all_x[i]
+        if all_y[i] < min_y:
+            min_y = all_y[i]
+        if all_y[i] > max_y:
+            max_y = all_y[i]
+        i += 1
+
+    n_pts: int = len(all_x)
+    sz: int = 10 + n_cont * 2 + 2 + n_pts * 5
+    if sz % 4 != 0:
+        sz += 4 - sz % 4
+    buf: Buffer = Buffer(sz)
+    bw: BinaryWriter = BinaryWriter(buf)
+    bw.write_u16_be(u16(n_cont))
+    bw.write_u16_be(u16(min_x & 65535))
+    bw.write_u16_be(u16(min_y & 65535))
+    bw.write_u16_be(u16(max_x & 65535))
+    bw.write_u16_be(u16(max_y & 65535))
+    ci = 0
+    while ci < n_cont:
+        bw.write_u16_be(u16(end_pts[ci]))
+        ci += 1
+    bw.write_u16_be(u16(0))
+    # flags (on_curve = 1, 16-bit dx/dy)
+    i = 0
+    while i < n_pts:
+        bw.write_u8(u8(1))
+        i += 1
+    # dx
+    prev_x: int = 0
+    i = 0
+    while i < n_pts:
+        bw.write_u16_be(u16(all_x[i] - prev_x & 65535))
+        prev_x = all_x[i]
+        i += 1
+    # dy
+    prev_y: int = 0
+    i = 0
+    while i < n_pts:
+        bw.write_u16_be(u16(all_y[i] - prev_y & 65535))
+        prev_y = all_y[i]
+        i += 1
+    return buf
+
+def build_minimal_test_ttf() -> Buffer:
+    """Build a valid binary TrueType font with glyphs for .notdef, ' ', 'A', 'I', 'O' and ('A','O')=-60 kerning."""
+    # 5 glyphs: 0=.notdef, 1=' ', 2='A', 3='I', 4='O'
+    g0: Buffer = Buffer(0)
+    g1: Buffer = Buffer(0)
+    g2: Buffer = _build_simple_glyph_bytes([[50, 250, 450]], [[0, 700, 0]])
+    g3: Buffer = _build_simple_glyph_bytes([[150, 350, 350, 150]], [[0, 0, 700, 700]])
+    g4: Buffer = _build_simple_glyph_bytes([[50, 450, 450, 50], [150, 150, 350, 350]], [[0, 0, 700, 700], [150, 550, 550, 150]])
+    glyphs: list[Buffer] = [g0, g1, g2, g3, g4]
+    glyf_sz: int = g0.len() + g1.len() + g2.len() + g3.len() + g4.len()
+    glyf_buf: Buffer = Buffer(glyf_sz)
+    loca_buf: Buffer = Buffer(6 * 4)
+    lbw: BinaryWriter = BinaryWriter(loca_buf)
+    g_pos: int = 0
+    gi: int = 0
+    while gi < 5:
+        lbw.write_u32_be(u32(g_pos))
+        gb: Buffer = glyphs[gi]
+        k: int = 0
+        while k < gb.len():
+            glyf_buf.set(g_pos + k, gb.get(k))
+            k += 1
+        g_pos += gb.len()
+        gi += 1
+    lbw.write_u32_be(u32(g_pos))
+
+    # head (56 bytes, 4-aligned)
+    head_buf: Buffer = Buffer(56)
+    hw: BinaryWriter = BinaryWriter(head_buf)
+    hw.write_u32_be(u32(65536))
+    hw.write_u32_be(u32(65536))
+    hw.write_u32_be(u32(0))
+    hw.write_u32_be(u32(0))
+    hw.write_u16_be(u16(0))
+    hw.write_u16_be(u16(1000))
+    hw.write_u32_be(u32(0))
+    hw.write_u32_be(u32(0))
+    hw.write_u32_be(u32(0))
+    hw.write_u32_be(u32(0))
+    hw.write_u16_be(u16(0))
+    hw.write_u16_be(u16(0))
+    hw.write_u16_be(u16(500))
+    hw.write_u16_be(u16(700))
+    hw.write_u16_be(u16(0))
+    hw.write_u16_be(u16(8))
+    hw.write_u16_be(u16(2))
+    hw.write_u16_be(u16(1))
+    hw.write_u16_be(u16(0))
+
+    # hhea (36 bytes)
+    hhea_buf: Buffer = Buffer(36)
+    hhw: BinaryWriter = BinaryWriter(hhea_buf)
+    hhw.write_u32_be(u32(65536))
+    hhw.write_u16_be(u16(800))
+    hhw.write_u16_be(u16(-200 & 65535))
+    hhw.write_u16_be(u16(100))
+    hhw.write_u16_be(u16(600))
+    hhw.write_u16_be(u16(0))
+    hhw.write_u16_be(u16(0))
+    hhw.write_u16_be(u16(0))
+    hhw.write_u16_be(u16(1))
+    hhw.write_u16_be(u16(0))
+    hhw.write_u16_be(u16(0))
+    hhw.write_u32_be(u32(0))
+    hhw.write_u32_be(u32(0))
+    hhw.write_u16_be(u16(0))
+    hhw.write_u16_be(u16(5))
+
+    # maxp (8 bytes)
+    maxp_buf: Buffer = Buffer(8)
+    mw: BinaryWriter = BinaryWriter(maxp_buf)
+    mw.write_u32_be(u32(65536))
+    mw.write_u16_be(u16(5))
+
+    # hmtx (20 bytes)
+    hmtx_buf: Buffer = Buffer(20)
+    hmw: BinaryWriter = BinaryWriter(hmtx_buf)
+    advs: list[int] = [500, 350, 500, 500, 500]
+    lsbs: list[int] = [0, 0, 50, 150, 50]
+    hi: int = 0
+    while hi < 5:
+        hmw.write_u16_be(u16(advs[hi]))
+        hmw.write_u16_be(u16(lsbs[hi]))
+        hi += 1
+
+    # cmap Format 4 (5 segments: 32->1, 65->2, 73->3, 79->4, 65535->0)
+    # Header(4) + Enc(8) + Fmt4Header(14) + 5*8(40) + 2 = 68 bytes
+    cmap_buf: Buffer = Buffer(68)
+    cw: BinaryWriter = BinaryWriter(cmap_buf)
+    cw.write_u16_be(u16(0))
+    cw.write_u16_be(u16(1))
+    cw.write_u16_be(u16(3))
+    cw.write_u16_be(u16(1))
+    cw.write_u32_be(u32(12))
+    cw.write_u16_be(u16(4))
+    cw.write_u16_be(u16(56))
+    cw.write_u16_be(u16(0))
+    cw.write_u16_be(u16(10))
+    cw.write_u16_be(u16(8))
+    cw.write_u16_be(u16(2))
+    cw.write_u16_be(u16(0))
+    # endCode
+    cw.write_u16_be(u16(32))
+    cw.write_u16_be(u16(65))
+    cw.write_u16_be(u16(73))
+    cw.write_u16_be(u16(79))
+    cw.write_u16_be(u16(65535))
+    cw.write_u16_be(u16(0))
+    # startCode
+    cw.write_u16_be(u16(32))
+    cw.write_u16_be(u16(65))
+    cw.write_u16_be(u16(73))
+    cw.write_u16_be(u16(79))
+    cw.write_u16_be(u16(65535))
+    # idDelta
+    cw.write_u16_be(u16(1 - 32 & 65535))
+    cw.write_u16_be(u16(2 - 65 & 65535))
+    cw.write_u16_be(u16(3 - 73 & 65535))
+    cw.write_u16_be(u16(4 - 79 & 65535))
+    cw.write_u16_be(u16(1))
+    # idRangeOffset
+    ri2: int = 0
+    while ri2 < 5:
+        cw.write_u16_be(u16(0))
+        ri2 += 1
+
+    # kern (24 bytes): 1 pair (2, 4) -> -60
+    kern_buf: Buffer = Buffer(24)
+    kw: BinaryWriter = BinaryWriter(kern_buf)
+    kw.write_u16_be(u16(0))
+    kw.write_u16_be(u16(1))
+    kw.write_u16_be(u16(0))
+    kw.write_u16_be(u16(20))
+    kw.write_u16_be(u16(1))
+    kw.write_u16_be(u16(1))
+    kw.write_u16_be(u16(6))
+    kw.write_u16_be(u16(0))
+    kw.write_u16_be(u16(0))
+    kw.write_u16_be(u16(2))
+    kw.write_u16_be(u16(4))
+    kw.write_u16_be(u16(-60 & 65535))
+
+    tnames: list[str] = ["cmap", "glyf", "head", "hhea", "hmtx", "kern", "loca", "maxp"]
+    tbufs: list[Buffer] = [cmap_buf, glyf_buf, head_buf, hhea_buf, hmtx_buf, kern_buf, loca_buf, maxp_buf]
+    nt: int = len(tnames)
+    hdr_sz: int = 12 + nt * 16
+    tot: int = hdr_sz
+    ti: int = 0
+    while ti < nt:
+        tot += tbufs[ti].len()
+        ti += 1
+
+    out: Buffer = Buffer(tot)
+    ow: BinaryWriter = BinaryWriter(out)
+    ow.write_u32_be(u32(65536))
+    ow.write_u16_be(u16(nt))
+    ow.write_u16_be(u16(128))
+    ow.write_u16_be(u16(3))
+    ow.write_u16_be(u16(0))
+
+    cur: int = hdr_sz
+    ti = 0
+    while ti < nt:
+        _write_tag4(ow, tnames[ti])
+        ow.write_u32_be(u32(0))
+        ow.write_u32_be(u32(cur))
+        ow.write_u32_be(u32(tbufs[ti].len()))
+        cur += tbufs[ti].len()
+        ti += 1
+
+    ti = 0
+    while ti < nt:
+        tb: Buffer = tbufs[ti]
+        j: int = 0
+        while j < tb.len():
+            ow.write_u8(tb.get(j))
+            j += 1
+        ti += 1
+    return out

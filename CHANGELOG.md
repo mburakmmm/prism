@@ -2,6 +2,14 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [1.3.0] — 2026-12-02 (Phase F19 — Pure-NOX TrueType Font Rasterizer, Styled Strokes & Gradients)
+
+### Added
+
+- `draw/ttf.nox`: Freestanding-compatible pure-NOX TrueType (`TTF`) parser (`head`, `hhea`, `hmtx`, `loca`, `glyf`, `cmap` Format 4, `kern` Format 0), UTF-8 decoding, glyph advance/kerning measurement (`measure_ttf_text`), anti-aliased scanline coverage rasterization (`rasterize_ttf_glyph`), multi-line text rendering (`draw_ttf_text`), and deterministic synthetic test font builder (`build_minimal_test_ttf`).
+- `draw/vector.nox`: Freestanding-compatible styled vector strokes (`LineCap`, `LineJoin`, `StrokeStyle`, `draw_styled_polyline` with width, dash arrays, butt/round/square caps, miter/round/bevel joins) and multi-stop linear/radial gradients (`GradientStop`, `LinearGradient`, `RadialGradient`, `fill_rect_linear_gradient`, `fill_rect_radial_gradient`, `fill_circle_radial_gradient`).
+- `tests/unit/ttf_vector_test.nox`: Deterministic TrueType glyph rasterization, kerning, UTF-8 multi-line layout, styled stroke, and linear/radial gradient tests verified on LLVM and QBE (21/21 suites).
+
 ## [1.2.0] — 2026-12-02 (Phase F18 — Pure-NOX ICC v2/v4 Matrix/TRC Color Management & Wide-Gamut)
 
 ### Added

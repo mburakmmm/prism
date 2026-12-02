@@ -1,0 +1,309 @@
+import nox.mathx
+from core.errors import DimensionError, InvalidImageError
+from core.pixel import Pixel
+from draw.canvas import Canvas
+from draw.rasterizer import Point2D
+
+__all__: list[str] = ["LineCap", "LineJoin", "StrokeStyle", "GradientStop", "LinearGradient", "RadialGradient", "draw_styled_polyline", "fill_rect_linear_gradient", "fill_rect_radial_gradient", "fill_circle_radial_gradient"]
+
+enum LineCap:
+    BUTT
+    ROUND
+    SQUARE
+
+    def name(self) -> str:
+        match self:
+            case LineCap.BUTT:
+                return "BUTT"
+            case LineCap.ROUND:
+                return "ROUND"
+            case LineCap.SQUARE:
+                return "SQUARE"
+
+enum LineJoin:
+    MITER
+    ROUND
+    BEVEL
+
+    def name(self) -> str:
+        match self:
+            case LineJoin.MITER:
+                return "MITER"
+            case LineJoin.ROUND:
+                return "ROUND"
+            case LineJoin.BEVEL:
+                return "BEVEL"
+
+class StrokeStyle:
+    """Vector stroke styling with width, cap, join, and optional dash/gap lengths."""
+
+    width: float
+    cap: LineCap
+    join: LineJoin
+    dash_len: float
+    gap_len: float
+
+    def __init__(self, width: float, cap: LineCap, join: LineJoin, dash_len: float, gap_len: float) -> None:
+        if width <= 0.0:
+            raise DimensionError("StrokeStyle width must be positive")
+        if dash_len < 0.0 or gap_len < 0.0:
+            raise DimensionError("StrokeStyle dash_len and gap_len must be non-negative")
+        self.width = width
+        self.cap = cap
+        self.join = join
+        self.dash_len = dash_len
+        self.gap_len = gap_len
+
+    @staticmethod
+    def solid(width: float) -> StrokeStyle:
+        return StrokeStyle(width, LineCap.ROUND, LineJoin.ROUND, 0.0, 0.0)
+
+def _clamp01(v: float) -> float:
+    if v < 0.0:
+        return 0.0
+    if v > 1.0:
+        return 1.0
+    return v
+
+def _clamp_u8(v: int) -> int:
+    if v < 0:
+        return 0
+    if v > 255:
+        return 255
+    return v
+
+def _dist_seg(px: float, py: float, ax: float, ay: float, bx: float, by: float, cap: LineCap) -> float:
+    dx: float = bx - ax
+    dy: float = by - ay
+    len2: float = dx * dx + dy * dy
+    if len2 <= 1.0e-6:
+        return nox.mathx.sqrt((px - ax) * (px - ax) + (py - ay) * (py - ay))
+    t: float = ((px - ax) * dx + (py - ay) * dy) / len2
+    if cap == LineCap.ROUND:
+        tc: float = _clamp01(t)
+        cx: float = ax + tc * dx
+        cy: float = ay + tc * dy
+        return nox.mathx.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
+    # BUTT or SQUARE: project onto line axis
+    seg_len: float = nox.mathx.sqrt(len2)
+    ext: float = 0.0
+    if cap == LineCap.SQUARE:
+        ext = 1.0
+    # Signed distance along segment in pixels
+    along: float = t * seg_len
+    if along < 0.0 and cap == LineCap.BUTT:
+        return 1000000.0
+    if along > seg_len and cap == LineCap.BUTT:
+        return 1000000.0
+    tc2: float = _clamp01(t)
+    cx2: float = ax + tc2 * dx
+    cy2: float = ay + tc2 * dy
+    perp: float = nox.mathx.abs((px - ax) * -dy + (py - ay) * dx) / seg_len
+    if ext > 0.0:
+        if along < 0.0:
+            d_end: float = -along
+            if d_end > perp:
+                return d_end
+            return perp
+        if along > seg_len:
+            d_end2: float = along - seg_len
+            if d_end2 > perp:
+                return d_end2
+            return perp
+    return perp
+
+def _draw_segment_styled(canvas: Canvas, ax: float, ay: float, bx: float, by: float, color: Pixel, half_w: float, cap: LineCap) -> None:
+    pad: int = int(nox.mathx.ceil(half_w)) + 2
+    min_x: int = int(nox.mathx.floor(nox.mathx.min(ax, bx))) - pad
+    max_x: int = int(nox.mathx.ceil(nox.mathx.max(ax, bx))) + pad
+    min_y: int = int(nox.mathx.floor(nox.mathx.min(ay, by))) - pad
+    max_y: int = int(nox.mathx.ceil(nox.mathx.max(ay, by))) + pad
+
+    y: int = min_y
+    while y <= max_y:
+        x: int = min_x
+        while x <= max_x:
+            d: float = _dist_seg(float(x) + 0.5, float(y) + 0.5, ax, ay, bx, by, cap)
+            cov: float = _clamp01(half_w + 0.5 - d)
+            if cov > 0.0:
+                eff_a: int = _clamp_u8(int(nox.mathx.floor(float(color.a) * cov + 0.5)))
+                if eff_a > 0:
+                    canvas.blend_pixel(x, y, Pixel.rgba(color.r, color.g, color.b, eff_a))
+            x += 1
+        y += 1
+
+def draw_styled_polyline(canvas: Canvas, points: list[Point2D], color: Pixel, style: StrokeStyle, closed: bool) -> None:
+    """Draw an anti-aliased polyline with configurable stroke width, LineCap, LineJoin, and dash/gap pattern."""
+    n: int = len(points)
+    if n < 2:
+        raise InvalidImageError("draw_styled_polyline requires at least 2 points")
+    half_w: float = style.width * 0.5
+    dashed: bool = style.dash_len > 0.0 and style.gap_len > 0.0
+    period: float = style.dash_len + style.gap_len
+
+    seg_count: int = n - 1
+    if closed and n >= 3:
+        seg_count = n
+
+    acc_dist: float = 0.0
+    si: int = 0
+    while si < seg_count:
+        p0: Point2D = points[si]
+        p1: Point2D = points[(si + 1) % n]
+        ax: float = float(p0.x)
+        ay: float = float(p0.y)
+        bx: float = float(p1.x)
+        by: float = float(p1.y)
+        dx: float = bx - ax
+        dy: float = by - ay
+        seg_len: float = nox.mathx.sqrt(dx * dx + dy * dy)
+        if seg_len > 0.0001:
+            if not dashed:
+                _draw_segment_styled(canvas, ax, ay, bx, by, color, half_w, style.cap)
+            else:
+                pos: float = 0.0
+                while pos < seg_len:
+                    raw_d: float = acc_dist + pos
+                    phase: float = raw_d - nox.mathx.floor(raw_d / period) * period
+                    if phase < style.dash_len:
+                        rem_dash: float = style.dash_len - phase
+                        step: float = nox.mathx.min(rem_dash, seg_len - pos)
+                        t0: float = pos / seg_len
+                        t1: float = (pos + step) / seg_len
+                        _draw_segment_styled(canvas, ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy, color, half_w, style.cap)
+                        pos += step
+                    else:
+                        rem_gap: float = period - phase
+                        pos += nox.mathx.min(rem_gap, seg_len - pos)
+                acc_dist += seg_len
+        si += 1
+
+class GradientStop:
+    """Color stop along a normalized [0.0, 1.0] gradient axis."""
+
+    offset: float
+    color: Pixel
+
+    def __init__(self, offset: float, color: Pixel) -> None:
+        self.offset = _clamp01(offset)
+        self.color = color
+
+def _sample_stops(stops: list[GradientStop], t_in: float) -> Pixel:
+    t: float = _clamp01(t_in)
+    n: int = len(stops)
+    if n == 0:
+        raise InvalidImageError("gradient requires at least 1 GradientStop")
+    if n == 1 or t <= stops[0].offset:
+        return stops[0].color
+    if t >= stops[n - 1].offset:
+        return stops[n - 1].color
+    i: int = 0
+    while i + 1 < n:
+        s0: GradientStop = stops[i]
+        s1: GradientStop = stops[i + 1]
+        if t >= s0.offset and t <= s1.offset:
+            span: float = s1.offset - s0.offset
+            frac: float = 0.0
+            if span > 1.0e-6:
+                frac = (t - s0.offset) / span
+            r: int = _clamp_u8(int(nox.mathx.floor(float(s0.color.r) + (float(s1.color.r) - float(s0.color.r)) * frac + 0.5)))
+            g: int = _clamp_u8(int(nox.mathx.floor(float(s0.color.g) + (float(s1.color.g) - float(s0.color.g)) * frac + 0.5)))
+            b: int = _clamp_u8(int(nox.mathx.floor(float(s0.color.b) + (float(s1.color.b) - float(s0.color.b)) * frac + 0.5)))
+            a: int = _clamp_u8(int(nox.mathx.floor(float(s0.color.a) + (float(s1.color.a) - float(s0.color.a)) * frac + 0.5)))
+            return Pixel.rgba(r, g, b, a)
+        i += 1
+    return stops[n - 1].color
+
+class LinearGradient:
+    """2D linear color gradient from (x0, y0) to (x1, y1)."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    stops: list[GradientStop]
+
+    def __init__(self, x0: float, y0: float, x1: float, y1: float, stops: list[GradientStop]) -> None:
+        if len(stops) == 0:
+            raise InvalidImageError("LinearGradient requires at least 1 stop")
+        self.x0 = x0
+        self.y0 = y0
+        self.x1 = x1
+        self.y1 = y1
+        self.stops = stops
+
+    def sample(self, x: float, y: float) -> Pixel:
+        dx: float = self.x1 - self.x0
+        dy: float = self.y1 - self.y0
+        len2: float = dx * dx + dy * dy
+        if len2 <= 1.0e-6:
+            return self.stops[0].color
+        t: float = ((x - self.x0) * dx + (y - self.y0) * dy) / len2
+        return _sample_stops(self.stops, t)
+
+class RadialGradient:
+    """2D radial color gradient centered at (cx, cy) with radius."""
+
+    cx: float
+    cy: float
+    radius: float
+    stops: list[GradientStop]
+
+    def __init__(self, cx: float, cy: float, radius: float, stops: list[GradientStop]) -> None:
+        if radius <= 0.0:
+            raise DimensionError("RadialGradient radius must be positive")
+        if len(stops) == 0:
+            raise InvalidImageError("RadialGradient requires at least 1 stop")
+        self.cx = cx
+        self.cy = cy
+        self.radius = radius
+        self.stops = stops
+
+    def sample(self, x: float, y: float) -> Pixel:
+        d: float = nox.mathx.sqrt((x - self.cx) * (x - self.cx) + (y - self.cy) * (y - self.cy))
+        return _sample_stops(self.stops, d / self.radius)
+
+def fill_rect_linear_gradient(canvas: Canvas, x: int, y: int, w: int, h: int, grad: LinearGradient) -> None:
+    """Fill a rectangle (x, y, w, h) on Canvas with a LinearGradient."""
+    if w < 0 or h < 0:
+        raise DimensionError("fill_rect_linear_gradient width and height must be non-negative")
+    py: int = y
+    while py < y + h:
+        px: int = x
+        while px < x + w:
+            canvas.blend_pixel(px, py, grad.sample(float(px) + 0.5, float(py) + 0.5))
+            px += 1
+        py += 1
+
+def fill_rect_radial_gradient(canvas: Canvas, x: int, y: int, w: int, h: int, grad: RadialGradient) -> None:
+    """Fill a rectangle (x, y, w, h) on Canvas with a RadialGradient."""
+    if w < 0 or h < 0:
+        raise DimensionError("fill_rect_radial_gradient width and height must be non-negative")
+    py: int = y
+    while py < y + h:
+        px: int = x
+        while px < x + w:
+            canvas.blend_pixel(px, py, grad.sample(float(px) + 0.5, float(py) + 0.5))
+            px += 1
+        py += 1
+
+def fill_circle_radial_gradient(canvas: Canvas, cx: int, cy: int, radius: int, grad: RadialGradient) -> None:
+    """Fill an anti-aliased circle centered at (cx, cy) with a RadialGradient."""
+    if radius < 0:
+        raise DimensionError("fill_circle_radial_gradient radius must be non-negative")
+    r_f: float = float(radius)
+    py: int = cy - radius - 1
+    while py <= cy + radius + 1:
+        px: int = cx - radius - 1
+        while px <= cx + radius + 1:
+            fx: float = float(px) + 0.5
+            fy: float = float(py) + 0.5
+            d: float = nox.mathx.sqrt((fx - float(cx)) * (fx - float(cx)) + (fy - float(cy)) * (fy - float(cy)))
+            cov: float = _clamp01(r_f + 0.5 - d)
+            if cov > 0.0:
+                c: Pixel = grad.sample(fx, fy)
+                eff_a: int = _clamp_u8(int(nox.mathx.floor(float(c.a) * cov + 0.5)))
+                if eff_a > 0:
+                    canvas.blend_pixel(px, py, Pixel.rgba(c.r, c.g, c.b, eff_a))
+            px += 1
+        py += 1

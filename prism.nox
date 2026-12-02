@@ -43,6 +43,8 @@ from draw.paths import draw_cubic_bezier, draw_polygon, draw_polyline, draw_quad
 from draw.rasterizer import Point2D, draw_line_aa, draw_line_bresenham, flood_fill
 from draw.shapes import draw_circle, draw_ellipse, draw_line, draw_rect, draw_rounded_rect, fill_circle, fill_ellipse, fill_polygon, fill_rect, fill_rounded_rect
 from draw.text import TextAlign, TextMetrics, draw_text, measure_text
+from draw.ttf import TtfFont, TtfGlyphBitmap, build_minimal_test_ttf, draw_ttf_text, measure_ttf_text, parse_ttf_font, rasterize_ttf_glyph
+from draw.vector import GradientStop, LineCap, LineJoin, LinearGradient, RadialGradient, StrokeStyle, draw_styled_polyline, fill_circle_radial_gradient, fill_rect_linear_gradient, fill_rect_radial_gradient
 from filters.advanced import canny_edges, clahe
 from filters.convolution import MAX_KERNEL_SIZE, convolve
 from filters.edges import emboss, laplacian, prewitt, sobel
@@ -70,7 +72,7 @@ from transforms.resample import ResampleFilter, bicubic_weight, is_finite_float,
 from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_image, resize_with_options, thumbnail
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 
-PRISM_VERSION: str = "1.2.0"
+PRISM_VERSION: str = "1.3.0"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

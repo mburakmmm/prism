@@ -3,7 +3,7 @@
 > **Verified with:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host verified:** macOS arm64 (Apple Silicon) — LLVM, QBE, `wasm32-wasi` (`wasmtime 51.0.0`), Freestanding  
 > **Date:** 2026-12-02  
-> **Active Release:** `v1.2.0` (Phases F0–F18 Complete)
+> **Active Release:** `v1.3.0` (Phases F0–F19 Complete)
 
 ## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming, HDR, CLI & Adapters (`v0.9.6`)
 
@@ -25,7 +25,7 @@
 | Point Enhancement, Effects, Quality Metrics (MSE/MAE/PSNR/SSIM) & Perceptual Hashes | **VERIFIED** | `filters/enhance.nox`, `filters/effects.nox` | LLVM, QBE, Freestanding | `grayscale`, `invert`, `threshold`, `posterize`, `solarize`, `brightness`, `contrast`, `saturation`, `gamma_correct`, `apply_lut`, `split_channels`, `merge_channels`, `sepia`, `pixelate`, `vignette`, `compute_channel_stats`, `histogram_equalize`, `image_psnr`, `image_ssim`, `average_hash`, `difference_hash` |
 | 2D Convolution, Separable Gaussian/Box Blur, Sharpen, Edges, Median & Morphology | **VERIFIED** | `filters/convolution.nox`, `filters/gaussian.nox`, `filters/sharpen.nox`, `filters/edges.nox`, `filters/median.nox`, `filters/morphology.nox` | LLVM, QBE, Freestanding | `convolve`, `gaussian_blur`, `box_blur`, `sharpen`, `unsharp_mask`, `sobel`, `prewitt`, `laplacian`, `emboss`, `median_filter`, `erode`, `dilate`, `morphology_open`, `morphology_close` |
 | Porter-Duff Modes, W3C Blend Modes, 8-Bit Masking & Multi-Layer Compositing | **VERIFIED** | `composite/alpha.nox`, `composite/blend.nox`, `composite/masks.nox`, `composite/layers.nox` | LLVM, QBE, Freestanding | `PorterDuffMode` (6 modes), `BlendMode` (7 modes), `apply_mask`, `masked_composite`, `paste_image`, `Layer`, `composite_layers` |
-| 2D Canvas, Shapes, Bezier Paths, Anti-Aliased Lines, Iterative Flood Fill & Embedded Bitmap Font | **VERIFIED** | `draw/canvas.nox`, `draw/rasterizer.nox`, `draw/shapes.nox`, `draw/paths.nox`, `draw/text.nox` | LLVM, QBE, Freestanding | `Canvas` clipping, `draw_line_aa`, iterative `flood_fill`, rect/rounded-rect/circle/ellipse/polygon/Bezier, 8x8 font `measure_text` & `draw_text` |
+| 2D Canvas, Shapes, Bezier Paths, Anti-Aliased Lines, Iterative Flood Fill, Embedded Bitmap & TrueType (TTF) Fonts, Styled Strokes & Gradients | **VERIFIED** | `draw/canvas.nox`, `draw/rasterizer.nox`, `draw/shapes.nox`, `draw/paths.nox`, `draw/text.nox`, `draw/ttf.nox`, `draw/vector.nox` | LLVM, QBE, Freestanding | `Canvas` clipping, `draw_line_aa`, iterative `flood_fill`, rect/rounded-rect/circle/ellipse/polygon/Bezier, 8x8 font & TrueType (`parse_ttf_font`, `rasterize_ttf_glyph`, `draw_ttf_text` with UTF-8 + kerning), `StrokeStyle` (width/dash/cap/join) & `LinearGradient`/`RadialGradient` |
 | Pure-NOX Zlib (RFC 1950), DEFLATE (RFC 1951), CRC-32 & Adler-32 | **VERIFIED** | `codecs/deflate.nox` | LLVM, QBE, Freestanding | Stored (BTYPE 0), Fixed Huffman (BTYPE 1), Dynamic Huffman (BTYPE 2) + LZ77 compressor |
 | Pure-NOX 8-bit & 16-bit PNG Engine (`probe_png`, `decode_png`, `decode_png16`, `encode_png`) | **VERIFIED** | `codecs/png.nox` | LLVM, QBE | Color Types 0, 2, 3 (`PLTE`+`tRNS`), 4, 6; 8-bit & 16-bit; Adam7 7-pass interlace; Scanline Filters 0–4; `eXIf`/`iCCP`/`tEXt` hygiene & autorotate |
 | Pure-NOX Header Probing & Opt-In C ABI Boundary (JPEG, WebP, TIFF) | **VERIFIED** | `codecs/jpeg_adapter.nox`, `codecs/webp_adapter.nox`, `codecs/tiff_adapter.nox`, `native/include/prism_native_abi.h` | LLVM, QBE, Freestanding | Pure-NOX `probe_jpeg`/`probe_webp`/`probe_tiff`, option/limit validation & `CodecUnavailableError` fallback when native backends are disabled |
@@ -53,9 +53,9 @@
 
 | Target / Profile | Core, Transform, Metadata & DEFLATE Kernels | File I/O (`PPM`/`PGM`/`BMP`/`PNG`/`GIF`) | Concurrency (`spawn`) | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 20 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
-| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 20 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
-| **Freestanding (`--profile freestanding`)** | **VERIFIED** (55 pure modules incl. `core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | N/A (No OS FS) | N/A | 55 pure modules pass freestanding type-check |
+| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 21 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 21 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
+| **Freestanding (`--profile freestanding`)** | **VERIFIED** (57 pure modules incl. `core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | N/A (No OS FS) | N/A | 57 pure modules pass freestanding type-check |
 | **WASM (`wasm32-wasi`)** | **VERIFIED** (`examples/wasm_kernel.nox` + `tests/platforms/portability_test.nox`) | In-memory / WASI | N/A | Bit-exact `crc=1936478463` & `portability_test-ok` on `wasmtime 51.0.0` |
 | **WASM (`wasm32-freestanding`)** | **VERIFIED (SUBSET)** (`core/image.nox` 36 KiB `.wasm`) | Excluded | N/A | `nox.mathx.pow` ops require `wasm32-wasi` `libm` |
 | **Linux x64 / arm64** | CI Configured | CI Configured | CI Configured | `NOT VERIFIED` locally (workflow in `.github/workflows/ci.yml`) |

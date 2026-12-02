@@ -585,9 +585,9 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 - [x] **Çıkış Kapısı:** ICC matris/TRC doğruluğu golden testleri ve 1.000 bozuk ICC mutasyon fuzz testi yeşil (`tests/unit/icc_color_test.nox`, 20/20 test suite).
 
 ### Faz F19 — `v1.3.0`: TrueType (`TTF`) Font Rasterizer & Vektör Çizim
-- [ ] `draw/ttf.nox`: Saf NOX TrueType (`cmap`, `head`, `hhea`, `hmtx`, `loca`, `glyf`) font parser ve anti-aliased glif rasterizer (UTF-8 + kerning + çok satırlı metin düzeni).
-- [ ] `draw/paths.nox` & `draw/rasterizer.nox`: Kalın çizgi (stroke width), dash/join/cap stilleri ve lineer/radyal degrade (`LinearGradient`/`RadialGradient`) doldurma.
-- [ ] **Çıkış Kapısı:** Gömülü açık lisanslı test TTF fixture'ı ile deterministik metin ve vektör golden testleri yeşil.
+- [x] `draw/ttf.nox`: Saf NOX TrueType (`cmap`, `head`, `hhea`, `hmtx`, `loca`, `glyf`) font parser ve anti-aliased glif rasterizer (UTF-8 + kerning + çok satırlı metin düzeni).
+- [x] `draw/vector.nox` (`draw/paths.nox` & `draw/rasterizer.nox` üzerine kurulu): Kalın çizgi (stroke width), dash/join/cap stilleri ve lineer/radyal degrade (`LinearGradient`/`RadialGradient`) doldurma.
+- [x] **Çıkış Kapısı:** Gömülü açık lisanslı/sentetik test TTF fixture'ı ile deterministik metin ve vektör golden testleri yeşil (`tests/unit/ttf_vector_test.nox`, 21/21 test suite).
 
 ### Faz F20 — `v1.4.0`: Opt-In Native Codec C Shims & Performans Optimizasyonu
 - [ ] `native/bindings/`: `libjpeg-turbo`, `libwebp` ve `libtiff` için opt-in C shim implementasyonu (`native/include/prism_native_abi.h` sözleşmesine göre), bellek bütçesi ve CMake/Zig derleme betiği.
@@ -1154,4 +1154,22 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   noxc test --backend qbe
   => 20 passed, 0 failed (20 total, including icc_color_test-ok)
+  ```
+
+### Faz F19 (`v1.3.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding draw/ttf.nox
+  noxc check --profile freestanding draw/vector.nox
+  => 0 type errors
+
+  noxc test
+  => 21 passed, 0 failed (21 total, including ttf_vector_test-ok)
+
+  noxc test --backend qbe
+  => 21 passed, 0 failed (21 total, including ttf_vector_test-ok)
   ```

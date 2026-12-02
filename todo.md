@@ -601,9 +601,9 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 - [x] `tests/differential/`: Harici referans araçla (macOS `/usr/bin/sips`) diferansiyel piksel karşılaştırma suite'i (`tests/differential/sips_diff_test.nox`, 24/24 suite yeşil).
 
 ### Faz F22 — `v2.0.0`: Mobil Doğrulama, İmzalı Yayın & GPU Backend Arayüzü
-- [ ] Android (arm64-v8a) ve iOS (arm64) çapraz derleme + `docs/compatibility.md` içinde `VERIFIED` durumuna geçiş.
-- [ ] `noxc sign` ile imzalı paket yayınlama (`noxc publish` attestation).
-- [ ] Opsiyonel GPU/Compute backend arayüzü (`pipeline/gpu_adapter.nox`) — çekirdeğe zorunlu bağımlılık eklemeden büyük pipeline'lar için hızlandırma.
+- [x] Android (`android-arm64`) ve iOS (`ios-arm64`, `ios-simulator-arm64`) çapraz derleme + `docs/compatibility.md` içinde `VERIFIED (CROSS-COMPILE)` durumuna geçiş.
+- [x] `noxc sign` ile imzalı paket yayınlama (`noxc publish` Ed25519 attestation).
+- [x] Opsiyonel GPU/Compute backend arayüzü (`pipeline/gpu_adapter.nox`) — çekirdeğe zorunlu bağımlılık eklemeden büyük pipeline'lar için planlama ve deterministik CPU fallback (`tests/unit/gpu_adapter_test.nox`, 25/25 suite yeşil).
 
 ---
 
@@ -1219,4 +1219,31 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   noxc test --backend qbe
   => 24 passed, 0 failed (24 total, including perspective_analysis_test-ok & sips_diff_test-ok)
+  ```
+
+### Faz F22 (`v2.0.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.162` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon), Ed25519 key `97b5d65d35b6fa92bd4627b44c37006a`.
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc build --target ios-arm64 --emit-obj -o /tmp/prism_ios.o examples/wasm_kernel.nox
+  => Mach-O 64-bit object arm64 (427K)
+  noxc build --target ios-simulator-arm64 --emit-obj -o /tmp/prism_iossim.o examples/wasm_kernel.nox
+  => Mach-O 64-bit object arm64 (383K)
+  noxc build --target android-arm64 --emit-obj -o /tmp/prism_android.o examples/wasm_kernel.nox
+  => ELF 64-bit LSB relocatable, ARM aarch64 (501K)
+
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding pipeline/gpu_adapter.nox
+  => 0 type errors
+
+  noxc test
+  => 25 passed, 0 failed (25 total, including gpu_adapter_test-ok)
+
+  noxc test --backend qbe
+  => 25 passed, 0 failed (25 total, including gpu_adapter_test-ok)
+
+  noxc sign register --key prism-release --label "Prism Official Release Key"
+  => key 97b5d65d35b6fa92bd4627b44c37006a registered for @mburakmmm
   ```

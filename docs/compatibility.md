@@ -1,9 +1,9 @@
 # Prism Platform & Target Compatibility Matrix
 
-> **Verified Compiler:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
+> **Verified Compiler:** `noxc 2.2.162` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host Environment:** macOS arm64 (Apple Silicon)  
 > **WASM Runtime:** `wasmtime 51.0.0` (`/opt/homebrew/bin/wasmtime`)  
-> **Audit Date:** 2026-12-02 (`v0.9.8`)
+> **Audit Date:** 2026-12-02 (`v2.0.0`)
 
 This document records **only empirically verified** platform, backend, and profile behavior. Unverified targets are marked honestly as `NOT VERIFIED` or `CI CONFIGURED (NOT VERIFIED LOCALLY)`.
 
@@ -13,15 +13,16 @@ This document records **only empirically verified** platform, backend, and profi
 
 | Target / Profile | Core, Transforms, Filters, Draw, GIF & Pipeline | File / CLI / HTTP Adapters | Execution / Build Verification | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | All pure modules | All (`adapters/*`, `cli/*`) | `noxc test` -> **17 passed, 0 failed**; 12/12 `examples/*.nox` pass; `wasm_kernel.nox` -> `crc=1936478463` | **VERIFIED** |
-| **macOS arm64 (QBE)** | All pure modules | All (`adapters/*`, `cli/*`) | `noxc test --backend qbe` -> **17 passed, 0 failed**; `wasm_kernel.nox` -> `crc=1936478463` | **VERIFIED** |
-| **Freestanding (`--profile freestanding`)** | **55 pure modules** (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `codecs/{deflate,sniff,registry,gif,*_adapter}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | Excluded (requires OS FS/HTTP/OS argv) | `noxc check --profile freestanding` -> **0 type errors across all 55 modules** | **VERIFIED** |
+| **macOS arm64 (LLVM)** | All pure modules | All (`adapters/*`, `cli/*`) | `noxc test` -> **25 passed, 0 failed**; 12/12 `examples/*.nox` pass; `wasm_kernel.nox` -> `crc=1936478463` | **VERIFIED** |
+| **macOS arm64 (QBE)** | All pure modules | All (`adapters/*`, `cli/*`) | `noxc test --backend qbe` -> **25 passed, 0 failed**; `wasm_kernel.nox` -> `crc=1936478463` | **VERIFIED** |
+| **Freestanding (`--profile freestanding`)** | **60 pure modules** (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor,gpu_adapter}`, `codecs/{deflate,sniff,registry,gif,*_adapter}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | Excluded (requires OS FS/HTTP/OS argv) | `noxc check --profile freestanding` -> **0 type errors across all 60 modules** | **VERIFIED** |
 | **WASM (`--target wasm32-wasi`)** | Pure kernel + WASI-backed `nox.test` & `libm` | In-memory & WASI VFS; no native C dynamic codecs | `noxc build --target wasm32-wasi` + `wasmtime 51.0.0`: `examples/wasm_kernel.nox` -> `wasm-kernel-ok 8x8 crc=1936478463` (bit-exact with LLVM/QBE); `tests/platforms/portability_test.nox` -> `portability_test-ok` | **VERIFIED** |
 | **WASM (`--target wasm32-freestanding`)** | Core pixel/buffer/limit subset (`core/image.nox` builds to **36 KiB** standalone `.wasm`) | Excluded | `core/image.nox` builds cleanly (`36K`); modules calling `nox.mathx.pow` (`core/color.nox` via `transforms/resize.nox`) fail at `wasm-ld` (`undefined symbol: pow`) because `wasm32-freestanding` omits WASI `libm` | **VERIFIED (SUBSET)** |
+| **iOS (`--target ios-arm64`, `ios-simulator-arm64`)** | Pure-NOX kernel (`examples/wasm_kernel.nox`) | Static/object embeddable; no dynamic C codec shim | `noxc build --target ios-arm64 --emit-obj` -> `Mach-O 64-bit object arm64` (**427 KiB**); `ios-simulator-arm64` -> `Mach-O 64-bit object arm64` (**383 KiB**) | **VERIFIED (CROSS-COMPILE)** |
+| **Android (`--target android-arm64`)** | Pure-NOX kernel (`examples/wasm_kernel.nox`) | Static/object embeddable; no dynamic C codec shim | `noxc build --target android-arm64 --emit-obj` -> `ELF 64-bit LSB relocatable, ARM aarch64` (**501 KiB**) | **VERIFIED (CROSS-COMPILE)** |
 | **macOS x64** | Configured in GitHub Actions | Configured in GitHub Actions | Not executed locally on x86_64 macOS hardware | **CI CONFIGURED (NOT VERIFIED LOCALLY)** |
 | **Linux x64 / arm64** | Configured in GitHub Actions (`.github/workflows/ci.yml`) | Configured in GitHub Actions | Not executed locally on Linux | **CI CONFIGURED (NOT VERIFIED LOCALLY)** |
 | **Windows x64** | Configured in GitHub Actions (LLVM backend) | Configured in GitHub Actions | Not executed locally on Windows (`QBE` skipped on Windows in CI) | **CI CONFIGURED (NOT VERIFIED LOCALLY)** |
-| **Android / iOS (Mobile)** | Pure-NOX subset expected portable | Native FFI/linker unverified | Not compiled or executed on Android/iOS toolchains | **NOT VERIFIED** |
 
 ---
 

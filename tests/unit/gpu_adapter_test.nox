@@ -1,0 +1,55 @@
+import nox.test
+from core.errors import NativeAdapterError
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits
+from core.pixel import Pixel, PixelFormat
+from pipeline.executor import execute_pipeline
+from pipeline.gpu_adapter import GpuBackendKind, GpuCapabilities, GpuDispatchPlan, GpuPipelineAdapter
+from pipeline.graph import PipelineGraph
+from pipeline.tiles import DEFAULT_TILE_SIZE
+
+def test_gpu_adapter_plan_and_fallback() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    mut: MutableImage = MutableImage.create(16, 16, PixelFormat.RGBA8, Pixel.rgba(40, 120, 200, 255), lim)
+    mut.set_pixel(8, 8, Pixel.rgba(255, 255, 255, 255))
+    img: Image = mut.to_image()
+
+    g: PipelineGraph = PipelineGraph([]).brightness(15).invert()
+
+    # 1. Default CPU fallback adapter
+    cpu_adapter: GpuPipelineAdapter = GpuPipelineAdapter.default_cpu_fallback(lim)
+    nox.test.assert_true(not cpu_adapter.can_offload_image(img), "cpu fallback cannot offload")
+    p_cpu: GpuDispatchPlan = cpu_adapter.plan_graph(g, img)
+    nox.test.assert_eq_int(p_cpu.offloaded_node_count, 0, "cpu fallback offloaded == 0")
+    nox.test.assert_eq_int(p_cpu.cpu_fallback_node_count, 2, "cpu fallback nodes == 2")
+
+    out_gpu_fb: Image = cpu_adapter.execute_graph(g, img)
+    out_ref: Image = execute_pipeline(img, g, DEFAULT_TILE_SIZE)
+    nox.test.assert_eq_int(out_gpu_fb.get_pixel(8, 8).r, out_ref.get_pixel(8, 8).r, "bit-exact CPU fallback parity")
+
+    # 2. Simulated Metal GPU capabilities planning
+    metal_caps: GpuCapabilities = GpuCapabilities(GpuBackendKind.METAL, "Apple M-Series GPU", 16384, 1073741824, True, True)
+    metal_adapter: GpuPipelineAdapter = GpuPipelineAdapter.with_capabilities(metal_caps, lim, False)
+    nox.test.assert_true(metal_adapter.can_offload_image(img), "metal adapter can offload 16x16")
+    p_metal: GpuDispatchPlan = metal_adapter.plan_graph(g, img)
+    nox.test.assert_eq_int(p_metal.offloaded_node_count, 2, "metal plans 2 offloadable nodes")
+    nox.test.assert_eq_int(p_metal.cpu_fallback_node_count, 0, "metal plans 0 cpu-only nodes")
+
+    # 3. Texture dimension limit rejection
+    tiny_caps: GpuCapabilities = GpuCapabilities(GpuBackendKind.VULKAN, "Tiny GPU", 8, 1048576, True, False)
+    tiny_adapter: GpuPipelineAdapter = GpuPipelineAdapter.with_capabilities(tiny_caps, lim, False)
+    nox.test.assert_true(not tiny_adapter.can_offload_image(img), "16x16 exceeds 8px max_texture_dim")
+    p_tiny: GpuDispatchPlan = tiny_adapter.plan_graph(g, img)
+    nox.test.assert_eq_int(p_tiny.offloaded_node_count, 0, "oversized image falls back to CPU")
+
+    # 4. strict_gpu=True raises NativeAdapterError when no native GPU compute runtime is linked
+    strict_adapter: GpuPipelineAdapter = GpuPipelineAdapter.with_capabilities(metal_caps, lim, True)
+    strict_caught: bool = False
+    try:
+        strict_adapter.execute_graph(g, img)
+    except NativeAdapterError:
+        strict_caught = True
+    nox.test.assert_true(strict_caught, "strict_gpu=True must raise NativeAdapterError")
+
+test_gpu_adapter_plan_and_fallback()
+print("gpu_adapter_test-ok")

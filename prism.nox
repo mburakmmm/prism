@@ -57,6 +57,7 @@ from filters.quantize import DitherMode, build_median_cut_palette, quantize_imag
 from filters.sharpen import sharpen, unsharp_mask
 from pipeline.cache import CacheEntry, PlanCache
 from pipeline.executor import execute_graph_eager, execute_node_eager, execute_pipeline, execute_pipeline_cached, execute_plan
+from pipeline.gpu_adapter import GpuBackendKind, GpuCapabilities, GpuDispatchPlan, GpuPipelineAdapter
 from pipeline.graph import PipelineGraph
 from pipeline.nodes import PipelineFilterOp, PipelineNode, PipelineNodeKind
 from pipeline.parallel import BatchErrorPolicy, BatchItemResult, BatchProcessor, BatchResult, compute_batch_idempotency_key, execute_pipeline_parallel, execute_tiled_node_parallel, process_batch_images
@@ -74,7 +75,7 @@ from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_ima
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 from transforms.smart_crop import SmartCropRegion, find_smart_crop, smart_crop
 
-PRISM_VERSION: str = "1.5.0"
+PRISM_VERSION: str = "2.0.0"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

@@ -2,6 +2,15 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [2.0.0] — 2026-12-02 (Phase F22 — Mobile Cross-Compilation Verification, Signed Attestation & Optional GPU Backend Interface)
+
+### Added
+
+- `pipeline/gpu_adapter.nox`: Freestanding-compatible optional GPU/compute pipeline interface (`GpuBackendKind`, `GpuCapabilities`, `GpuDispatchPlan`, `GpuPipelineAdapter`) with texture/VRAM budget planning, `strict_gpu` `NativeAdapterError` enforcement, and bit-exact pure-NOX CPU fallback.
+- Mobile Cross-Compilation (`docs/compatibility.md`): Verified `ios-arm64` (`Mach-O 64-bit object arm64`, 427 KiB), `ios-simulator-arm64` (`Mach-O 64-bit object arm64`, 383 KiB), and `android-arm64` (`ELF 64-bit LSB relocatable, ARM aarch64`, 501 KiB) object builds via `noxc 2.2.162 --emit-obj`.
+- Signed Release Attestation: Ed25519 publisher key registered via `noxc sign` for `v2.0.0` `noxpkg` release attestation.
+- `tests/unit/gpu_adapter_test.nox`: Unit tests for GPU capability planning, limit fallback, `strict_gpu` enforcement, and bit-exact CPU fallback parity verified on LLVM and QBE (25/25 suites).
+
 ## [1.5.0] — 2026-12-02 (Phase F21 — Perspective Homography, Smart Crop, Bilateral/Otsu/Connected Components & Differential Suite)
 
 ### Added

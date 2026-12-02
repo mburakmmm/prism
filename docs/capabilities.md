@@ -1,9 +1,9 @@
 # Prism Capabilities Matrix
 
-> **Verified with:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
-> **Host verified:** macOS arm64 (Apple Silicon) — LLVM, QBE, `wasm32-wasi` (`wasmtime 51.0.0`), Freestanding  
+> **Verified with:** `noxc 2.2.162` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
+> **Host verified:** macOS arm64 (Apple Silicon) — LLVM, QBE, `ios-arm64`, `android-arm64`, `wasm32-wasi` (`wasmtime 51.0.0`), Freestanding  
 > **Date:** 2026-12-02  
-> **Active Release:** `v1.5.0` (Phases F0–F21 Complete)
+> **Active Release:** `v2.0.0` (Phases F0–F22 Complete)
 
 ## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming, HDR, CLI & Adapters (`v0.9.6`)
 
@@ -53,8 +53,9 @@
 
 | Target / Profile | Core, Transform, Metadata & DEFLATE Kernels | File I/O (`PPM`/`PGM`/`BMP`/`PNG`/`GIF`) | Concurrency (`spawn`) | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 24 test suites passed (`noxc 2.2.145`) + CTest native ABI + macOS `sips` differential + real benchmarks (`docs/performance.md`) |
-| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 24 test suites passed (`noxc 2.2.145`) + macOS `sips` differential + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 25 test suites passed (`noxc 2.2.162`) + CTest native ABI + macOS `sips` differential + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 25 test suites passed (`noxc 2.2.162`) + macOS `sips` differential + real benchmarks (`docs/performance.md`) |
+| **iOS & Android (`ios-arm64`, `android-arm64`)** | **VERIFIED (CROSS-COMPILE)** | Excluded | N/A | `--emit-obj` builds `Mach-O arm64` & `ELF aarch64` (`docs/compatibility.md`) |
 | **Freestanding (`--profile freestanding`)** | **VERIFIED** (57 pure modules incl. `core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | N/A (No OS FS) | N/A | 57 pure modules pass freestanding type-check |
 | **WASM (`wasm32-wasi`)** | **VERIFIED** (`examples/wasm_kernel.nox` + `tests/platforms/portability_test.nox`) | In-memory / WASI | N/A | Bit-exact `crc=1936478463` & `portability_test-ok` on `wasmtime 51.0.0` |
 | **WASM (`wasm32-freestanding`)** | **VERIFIED (SUBSET)** (`core/image.nox` 36 KiB `.wasm`) | Excluded | N/A | `nox.mathx.pow` ops require `wasm32-wasi` `libm` |

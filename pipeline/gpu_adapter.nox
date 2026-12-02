@@ -1,0 +1,135 @@
+from core.errors import NativeAdapterError
+from core.image import Image
+from core.limits import ResourceLimits, checked_mul
+from pipeline.executor import execute_pipeline
+from pipeline.graph import PipelineGraph
+from pipeline.planner import ExecutionPlan, optimize_pipeline
+from pipeline.tiles import DEFAULT_TILE_SIZE
+
+__all__: list[str] = ["GpuBackendKind", "GpuCapabilities", "GpuDispatchPlan", "GpuPipelineAdapter"]
+
+enum GpuBackendKind:
+    NONE
+    METAL
+    VULKAN
+    WEBGPU
+    CUDA
+
+    def name(self) -> str:
+        match self:
+            case GpuBackendKind.NONE:
+                return "NONE"
+            case GpuBackendKind.METAL:
+                return "METAL"
+            case GpuBackendKind.VULKAN:
+                return "VULKAN"
+            case GpuBackendKind.WEBGPU:
+                return "WEBGPU"
+            case GpuBackendKind.CUDA:
+                return "CUDA"
+
+class GpuCapabilities:
+    """Hardware capability descriptor for optional GPU/compute pipeline offload."""
+
+    backend: GpuBackendKind
+    device_name: str
+    max_texture_dim: int
+    max_buffer_bytes: int
+    available: bool
+    supports_f32: bool
+
+    def __init__(self, backend: GpuBackendKind, device_name: str, max_texture_dim: int, max_buffer_bytes: int, available: bool, supports_f32: bool) -> None:
+        self.backend = backend
+        self.device_name = device_name
+        self.max_texture_dim = max_texture_dim
+        self.max_buffer_bytes = max_buffer_bytes
+        self.available = available
+        self.supports_f32 = supports_f32
+
+    @staticmethod
+    def cpu_fallback() -> GpuCapabilities:
+
+        return GpuCapabilities(GpuBackendKind.NONE, "CPU Reference Fallback", 0, 0, False, False)
+
+class GpuDispatchPlan:
+    """Planned GPU offload vs. CPU fallback breakdown for a PipelineGraph."""
+
+    backend: GpuBackendKind
+    offloaded_node_count: int
+    cpu_fallback_node_count: int
+    estimated_vram_bytes: int
+    fallback_reason: str
+
+    def __init__(self, backend: GpuBackendKind, offloaded_node_count: int, cpu_fallback_node_count: int, estimated_vram_bytes: int, fallback_reason: str) -> None:
+        self.backend = backend
+        self.offloaded_node_count = offloaded_node_count
+        self.cpu_fallback_node_count = cpu_fallback_node_count
+        self.estimated_vram_bytes = estimated_vram_bytes
+        self.fallback_reason = fallback_reason
+
+class GpuPipelineAdapter:
+    """Optional GPU/compute pipeline adapter with deterministic pure-NOX CPU fallback."""
+
+    capabilities: GpuCapabilities
+    limits: ResourceLimits
+    strict_gpu: bool
+
+    def __init__(self, capabilities: GpuCapabilities, limits: ResourceLimits, strict_gpu: bool) -> None:
+        self.capabilities = capabilities
+        self.limits = limits
+        self.strict_gpu = strict_gpu
+
+    @staticmethod
+    def default_cpu_fallback(lim: ResourceLimits) -> GpuPipelineAdapter:
+
+        return GpuPipelineAdapter(GpuCapabilities.cpu_fallback(), lim, False)
+
+    @staticmethod
+    def with_capabilities(caps: GpuCapabilities, lim: ResourceLimits, strict_gpu: bool) -> GpuPipelineAdapter:
+
+        return GpuPipelineAdapter(caps, lim, strict_gpu)
+
+    def can_offload_image(self, img: Image) -> bool:
+
+        if not self.capabilities.available or self.capabilities.backend == GpuBackendKind.NONE:
+            return False
+        w: int = img.width()
+        h: int = img.height()
+        if w > self.capabilities.max_texture_dim or h > self.capabilities.max_texture_dim:
+            return False
+        if w > self.limits.max_width or h > self.limits.max_height:
+            return False
+        est_bytes: int = checked_mul(checked_mul(w, h), 4)
+        if est_bytes > self.capabilities.max_buffer_bytes or est_bytes > self.limits.max_decoded_bytes:
+            return False
+        return True
+
+    def plan_graph(self, graph: PipelineGraph, img: Image) -> GpuDispatchPlan:
+
+        plan: ExecutionPlan = optimize_pipeline(graph)
+        total_nodes: int = len(plan.optimized_nodes)
+        est_vram: int = checked_mul(checked_mul(img.width(), img.height()), 4)
+
+        if not self.capabilities.available or self.capabilities.backend == GpuBackendKind.NONE:
+            return GpuDispatchPlan(GpuBackendKind.NONE, 0, total_nodes, est_vram, "no native GPU compute backend linked; using pure-NOX CPU fallback")
+
+        if not self.can_offload_image(img):
+            return GpuDispatchPlan(self.capabilities.backend, 0, total_nodes, est_vram, "image exceeds GPU max_texture_dim or max_buffer_bytes budget")
+
+        offloadable: int = 0
+        cpu_only: int = 0
+        i: int = 0
+        while i < total_nodes:
+            if plan.optimized_nodes[i].is_tileable():
+                offloadable = offloadable + 1
+            else:
+                cpu_only = cpu_only + 1
+            i = i + 1
+
+        return GpuDispatchPlan(self.capabilities.backend, offloadable, cpu_only, est_vram, "")
+
+    def execute_graph(self, graph: PipelineGraph, img: Image) -> Image:
+
+        if self.strict_gpu:
+            raise NativeAdapterError("strict_gpu=True but no native GPU compute runtime is linked for backend " + self.capabilities.backend.name())
+        return execute_pipeline(img, graph, DEFAULT_TILE_SIZE)

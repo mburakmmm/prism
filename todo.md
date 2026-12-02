@@ -571,6 +571,42 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
 ---
 
+## 3.1 Post-1.0 Yol Haritası (`v1.1.0` – `v2.0.0`)
+
+### Faz F17 — `v1.1.0`: 16-bit PNG Encode, APNG & High Bit-Depth Ops
+- [ ] `codecs/png.nox`: `encode_png16(img: Image16, opt: EncodeOptions) -> Buffer` (16-bit big-endian GRAY16/RGB16/RGBA16 PNG yazma ve round-trip).
+- [ ] `animation/apng.nox` & `codecs/png.nox`: APNG (`acTL`, `fcTL`, `fdAT` chunk ayrıştırma, frame kompozisyonu, loop ve `ResourceLimits` bütçe kontrolü) + Animated WebP (`ANIM`/`ANMF`) header probing.
+- [ ] `transforms/resize.nox` & `filters/gaussian.nox`: `Image16` ve `ImageF32` üzerinde yüksek bit derinlikli `resize16`/`resize_f32` ve `gaussian_blur_f32` (lineer ışık).
+- [ ] **Çıkış Kapısı:** `tests/codecs/apng_16bit_test.nox` + LLVM/QBE/WASM testleri yeşil.
+
+### Faz F18 — `v1.2.0`: Gerçek ICC v2/v4 Renk Yönetimi & Geniş Gamut
+- [ ] `core/icc.nox`: Saf NOX ICC v2/v4 profile parser (`XYZ`/`rXYZ`/`gXYZ`/`bXYZ`/`rTRC`/`gTRC`/`bTRC`, `para` & `curv` eğrileri, D50/D65 Bradford kromatik adaptasyon).
+- [ ] `core/color.nox`: `DisplayP3`, `AdobeRGB`, `Rec2020` ve CMYK -> sRGB/LinearSRGB dönüşümleri (mevcut `ColorProfileError` kapısının gerçek ICC profili varsa kaldırılması, geçersiz/bozuk profilde korunması).
+- [ ] **Çıkış Kapısı:** ICC matris/TRC doğruluğu golden testleri ve bozuk ICC fuzz testleri yeşil.
+
+### Faz F19 — `v1.3.0`: TrueType (`TTF`) Font Rasterizer & Vektör Çizim
+- [ ] `draw/ttf.nox`: Saf NOX TrueType (`cmap`, `head`, `hhea`, `hmtx`, `loca`, `glyf`) font parser ve anti-aliased glif rasterizer (UTF-8 + kerning + çok satırlı metin düzeni).
+- [ ] `draw/paths.nox` & `draw/rasterizer.nox`: Kalın çizgi (stroke width), dash/join/cap stilleri ve lineer/radyal degrade (`LinearGradient`/`RadialGradient`) doldurma.
+- [ ] **Çıkış Kapısı:** Gömülü açık lisanslı test TTF fixture'ı ile deterministik metin ve vektör golden testleri yeşil.
+
+### Faz F20 — `v1.4.0`: Opt-In Native Codec C Shims & Performans Optimizasyonu
+- [ ] `native/bindings/`: `libjpeg-turbo`, `libwebp` ve `libtiff` için opt-in C shim implementasyonu (`native/include/prism_native_abi.h` sözleşmesine göre), bellek bütçesi ve CMake/Zig derleme betiği.
+- [ ] `core/storage.nox` & `filters/`: Sıcak döngülerde `Span` tabanlı satır erişimi ve `pipeline/streaming.nox` için PNG/BMP satır akışı (scanline streaming) desteği.
+- [ ] **Çıkış Kapısı:** Native shim testleri + `benchmarks/scripts/run_benchmarks.nox` ile önceki sürüme göre ölçülü hızlanma raporu (`docs/performance.md`).
+
+### Faz F21 — `v1.5.0`: Perspektif, Akıllı Kırpma & İleri Görüntü Analizi
+- [ ] `transforms/perspective.nox`: 3×3 homografi matrisi (`PerspectiveMatrix3x3`, terslenebilirlik/singularity doğrulaması) ve perspektif warp.
+- [ ] `transforms/smart_crop.nox`: Entropi/kenar/saliency tabanlı akıllı kırpma (`smart_crop(img, w, h)`).
+- [ ] `filters/advanced.nox`: Bilateral filtre, Otsu otomatik eşikleme ve bağlı bileşen analizi (connected components).
+- [ ] `tests/differential/`: Harici referans araçlarla (Python Pillow / macOS `sips`) diferansiyel piksel karşılaştırma suite'i.
+
+### Faz F22 — `v2.0.0`: Mobil Doğrulama, İmzalı Yayın & GPU Backend Arayüzü
+- [ ] Android (arm64-v8a) ve iOS (arm64) çapraz derleme + `docs/compatibility.md` içinde `VERIFIED` durumuna geçiş.
+- [ ] `noxc sign` ile imzalı paket yayınlama (`noxc publish` attestation).
+- [ ] Opsiyonel GPU/Compute backend arayüzü (`pipeline/gpu_adapter.nox`) — çekirdeğe zorunlu bağımlılık eklemeden büyük pipeline'lar için hızlandırma.
+
+---
+
 ## 4. Sürüm Kanıt Kayıtları (Verification Log)
 
 ### `v0.0.1` (Faz F0) & `v0.1.0` (Faz F1 + §29 İlk Otonom Görev) — 2026-11-21

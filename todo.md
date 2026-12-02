@@ -564,10 +564,10 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 **Hedef:** Kararlı `prism.nox` kamu sözleşmesi, tam dokümantasyon seti ve 10+ derlenen gerçek dünya örneği.
 
 #### F16.1 — 1.0 Kararlılık Kapısı
-- [ ] `prism.nox` public API'sinin SemVer 1.0.0 garantisinin belgelenmesi.
-- [ ] 10+ gerçek dünya örneğinin (`examples/capability_probe.nox`, `examples/create_checkerboard.nox`, `examples/thumbnails.nox`, `examples/filters.nox`, `examples/watermark.nox`, `examples/avatar.nox`, `examples/sprite_sheet.nox`, `examples/image_api.nox`, `examples/batch.nox`, `examples/animation_gif.nox`, `examples/pipeline_tiles.nox`) derlenip çalıştığının doğrulanması.
-- [ ] `docs/` altındaki tüm zorunlu belgelerin (`api.md`, `architecture.md`, `capabilities.md`, `roadmap.md`, `pixels.md`, `colors.md`, `codecs.md`, `animation.md`, `security.md`, `performance.md`, `compatibility.md`, `native-adapters.md`, `nox-compatibility.md`, `release-gates.md`) tamamlanması.
-- [ ] `CHANGELOG.md` içinde `v0.0.1`'den `v1.0.0`'a tüm sürüm kayıtlarının tamamlanması.
+- [x] `prism.nox` public API'sinin SemVer 1.0.0 garantisinin belgelenmesi (`docs/api.md`).
+- [x] 10+ gerçek dünya örneğinin (`examples/*.nox` — 12/12 örnek: `animation_gif.nox`, `avatar.nox`, `batch.nox`, `capability_probe.nox`, `create_checkerboard.nox`, `filters.nox`, `image_api.nox`, `pipeline_demo.nox`, `sprite_sheet.nox`, `thumbnails.nox`, `wasm_kernel.nox`, `watermark.nox`) derlenip çalıştığının doğrulanması.
+- [x] `docs/` altındaki tüm zorunlu belgelerin (`api.md`, `architecture.md`, `capabilities.md`, `roadmap.md`, `pixels.md`, `colors.md`, `codecs.md`, `animation.md`, `security.md`, `performance.md`, `compatibility.md`, `native-adapters.md`, `nox-compatibility.md`, `release-gates.md`) tamamlanması.
+- [x] `CHANGELOG.md` içinde `v0.0.1`'den `v1.0.0`'a tüm sürüm kayıtlarının tamamlanması.
 
 ---
 
@@ -1019,4 +1019,31 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
   noxc run benchmarks/scripts/run_benchmarks.nox
   noxc run --backend qbe benchmarks/scripts/run_benchmarks.nox
   => 11/11 scenarios measured (benchmarks-ok) on both LLVM and QBE
+  ```
+
+### Faz F16 (`v1.0.0` Kararlı Sürüm) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), `wasmtime 51.0.0`, macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check cli/main.nox
+  noxc check --profile freestanding examples/wasm_kernel.nox
+  => 0 type errors
+
+  noxc build --target wasm32-wasi -o /tmp/prism_v1_wasi.wasm tests/platforms/portability_test.nox && wasmtime /tmp/prism_v1_wasi.wasm
+  => portability_test-ok
+
+  noxc build --target wasm32-freestanding -o /tmp/prism_v1_fs.wasm core/image.nox
+  => built cleanly
+
+  noxc test
+  => 18 passed, 0 failed (18 total)
+
+  noxc test --backend qbe
+  => 18 passed, 0 failed (18 total)
+
+  for f in examples/*.nox; do noxc run "$f"; done
+  => 12/12 examples compiled and passed
   ```

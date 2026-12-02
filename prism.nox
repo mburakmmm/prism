@@ -67,7 +67,7 @@ from transforms.resample import ResampleFilter, bicubic_weight, is_finite_float,
 from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_image, resize_with_options, thumbnail
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 
-PRISM_VERSION: str = "0.9.9"
+PRISM_VERSION: str = "1.0.0"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

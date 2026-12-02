@@ -1,6 +1,18 @@
 # Changelog
 
-All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`0.x` experimental phase gates leading to `1.0.0`).
+All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
+
+## [1.0.0] — 2026-12-02 (Phase F16 — Prism 1.0.0 Stable Release)
+
+### Added
+
+- `docs/api.md`: Complete `prism.nox` public API reference and SemVer 1.0.0 stability contract.
+- `docs/codecs.md`, `docs/animation.md`, `docs/release-gates.md`: Completed full documentation suite covering magic-byte sniffing, pure-NOX codecs, animation/timeline semantics, and mandatory 1.0.0 release gates.
+- `.github/workflows/ci.yml` & `.github/workflows/release.yml`: Expanded example matrix to run all 12 `examples/*.nox` programs.
+
+### Changed
+
+- Promoted `PRISM_VERSION`, `nox.json`, `cli/commands.nox`, and `adapters/ember.nox` to stable `1.0.0`, verified across 18/18 test suites (LLVM & QBE), 55 `--profile freestanding` modules, `wasm32-wasi` (`wasmtime 51.0.0`), `wasm32-freestanding` core subset, and 12/12 compiled examples.
 
 ## [0.9.9] — 2026-12-02 (Phase F15 Security Audit, Corpus Fuzzing, Real Machine Benchmarks & RC)
 

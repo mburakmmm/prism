@@ -142,6 +142,9 @@ jobs:
           noxc run examples/animation_gif.nox
           noxc run examples/pipeline_demo.nox
           noxc run examples/batch.nox
+          noxc run examples/image_api.nox
+          noxc run examples/sprite_sheet.nox
+          noxc run examples/wasm_kernel.nox
 
   create-release:
     name: Publish GitHub Release

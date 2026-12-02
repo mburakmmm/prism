@@ -1,4 +1,5 @@
 import nox.mathx
+from nox.buffer import Span
 from core.color import clamp_u8
 from core.errors import DimensionError, InvalidImageError
 from core.image import Image, MutableImage
@@ -7,7 +8,7 @@ from filters.gaussian import gaussian_blur
 from transforms.border import BorderMode
 from transforms.resample import require_finite_float
 
-__all__: list[str] = ["clahe", "canny_edges"]
+__all__: list[str] = ["clahe", "canny_edges", "bilateral_filter", "otsu_threshold_value", "otsu_threshold", "ConnectedComponent", "ConnectedComponentsResult", "connected_components"]
 
 def _build_clahe_tile_lut(img: Image, x0: int, y0: int, x1: int, y1: int, clip_limit: float) -> list[int]:
     hist: list[int] = []
@@ -325,3 +326,342 @@ def canny_edges(img: Image, sigma: float, low_threshold: float, high_threshold: 
     res.alpha_mode = img.alpha_mode
     res.metadata = img.metadata.clone()
     return res
+
+def bilateral_filter(img: Image, radius: int, sigma_spatial: float, sigma_range: float) -> Image:
+    """Edge-preserving bilateral filter using Span row access."""
+    if radius < 1 or radius > 16:
+        raise DimensionError("bilateral_filter radius must be in [1, 16]")
+    require_finite_float(sigma_spatial, "sigma_spatial")
+    require_finite_float(sigma_range, "sigma_range")
+    if sigma_spatial <= 0.0 or sigma_range <= 0.0:
+        raise InvalidImageError("bilateral_filter sigmas must be positive")
+
+    w: int = img.width()
+    h: int = img.height()
+    fmt: PixelFormat = img.pixel_format()
+    bpp: int = fmt.bytes_per_pixel()
+    has_a: bool = fmt.has_alpha()
+
+    ksize: int = 2 * radius + 1
+    spatial_w: list[float] = []
+    inv_2s2: float = 1.0 / (2.0 * sigma_spatial * sigma_spatial)
+    dy: int = -radius
+    while dy <= radius:
+        dx: int = -radius
+        while dx <= radius:
+            d2: float = float(dx * dx + dy * dy)
+            spatial_w.append(nox.mathx.exp(-d2 * inv_2s2))
+            dx = dx + 1
+        dy = dy + 1
+
+    inv_2r2: float = 1.0 / (2.0 * sigma_range * sigma_range)
+    src_rows: list[Span] = []
+    ry: int = 0
+    while ry < h:
+        src_rows.append(img.store.row_span(ry))
+        ry = ry + 1
+
+    out_mut: MutableImage = MutableImage.create(w, h, fmt, Pixel.transparent(), img.limits)
+    y: int = 0
+    while y < h:
+        dst_sp: Span = out_mut.store.row_span(y)
+        center_sp: Span = src_rows[y]
+        x: int = 0
+        while x < w:
+            cr: int = 0
+            cg: int = 0
+            cb: int = 0
+            ca: int = 255
+            if bpp == 1:
+                cr = int(center_sp.get(x))
+                cg = cr
+                cb = cr
+            elif bpp == 3:
+                co: int = x * 3
+                cr = int(center_sp.get(co))
+                cg = int(center_sp.get(co + 1))
+                cb = int(center_sp.get(co + 2))
+            else:
+                co2: int = x * 4
+                cr = int(center_sp.get(co2))
+                cg = int(center_sp.get(co2 + 1))
+                cb = int(center_sp.get(co2 + 2))
+                ca = int(center_sp.get(co2 + 3))
+
+            sum_w: float = 0.0
+            sum_r: float = 0.0
+            sum_g: float = 0.0
+            sum_b: float = 0.0
+
+            ky: int = -radius
+            while ky <= radius:
+                ny: int = y + ky
+                if ny < 0:
+                    ny = 0
+                elif ny >= h:
+                    ny = h - 1
+                row_sp: Span = src_rows[ny]
+                krow: int = (ky + radius) * ksize
+                kx: int = -radius
+                while kx <= radius:
+                    nx: int = x + kx
+                    if nx < 0:
+                        nx = 0
+                    elif nx >= w:
+                        nx = w - 1
+                    nr: int = 0
+                    ng: int = 0
+                    nb: int = 0
+                    if bpp == 1:
+                        nr = int(row_sp.get(nx))
+                        ng = nr
+                        nb = nr
+                    elif bpp == 3:
+                        no: int = nx * 3
+                        nr = int(row_sp.get(no))
+                        ng = int(row_sp.get(no + 1))
+                        nb = int(row_sp.get(no + 2))
+                    else:
+                        no2: int = nx * 4
+                        nr = int(row_sp.get(no2))
+                        ng = int(row_sp.get(no2 + 1))
+                        nb = int(row_sp.get(no2 + 2))
+
+                    dr: float = float(nr - cr)
+                    dg: float = float(ng - cg)
+                    db: float = float(nb - cb)
+                    diff2: float = (dr * dr + dg * dg + db * db) / 3.0
+                    wt: float = spatial_w[krow + (kx + radius)] * nox.mathx.exp(-diff2 * inv_2r2)
+                    sum_w = sum_w + wt
+                    sum_r = sum_r + wt * float(nr)
+                    sum_g = sum_g + wt * float(ng)
+                    sum_b = sum_b + wt * float(nb)
+                    kx = kx + 1
+                ky = ky + 1
+
+            or_v: int = clamp_u8(int(sum_r / sum_w + 0.5))
+            og_v: int = clamp_u8(int(sum_g / sum_w + 0.5))
+            ob_v: int = clamp_u8(int(sum_b / sum_w + 0.5))
+            if bpp == 1:
+                dst_sp.set(x, u8(or_v))
+            elif bpp == 3:
+                do: int = x * 3
+                dst_sp.set(do, u8(or_v))
+                dst_sp.set(do + 1, u8(og_v))
+                dst_sp.set(do + 2, u8(ob_v))
+            else:
+                do2: int = x * 4
+                dst_sp.set(do2, u8(or_v))
+                dst_sp.set(do2 + 1, u8(og_v))
+                dst_sp.set(do2 + 2, u8(ob_v))
+                dst_sp.set(do2 + 3, u8(ca))
+            x = x + 1
+        y = y + 1
+
+    res2: Image = out_mut.to_image()
+    res2.color_space = img.color_space
+    res2.alpha_mode = img.alpha_mode
+    res2.metadata = img.metadata.clone()
+    return res2
+
+def otsu_threshold_value(img: Image) -> int:
+    """Compute optimal global Otsu threshold in [0, 255] maximizing between-class variance."""
+    hist: list[int] = []
+    i: int = 0
+    while i < 256:
+        hist.append(0)
+        i = i + 1
+
+    w: int = img.width()
+    h: int = img.height()
+    total: int = w * h
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            lum: int = img.get_pixel(x, y).luma_srgb()
+            hist[lum] = hist[lum] + 1
+            x = x + 1
+        y = y + 1
+
+    sum_all: float = 0.0
+    t: int = 0
+    while t < 256:
+        sum_all = sum_all + float(t * hist[t])
+        t = t + 1
+
+    sum_b: float = 0.0
+    w_b: int = 0
+    max_var: float = -1.0
+    best_t: int = 0
+    ftotal: float = float(total)
+
+    t = 0
+    while t < 256:
+        w_b = w_b + hist[t]
+        if w_b > 0:
+            w_f: int = total - w_b
+            if w_f == 0:
+                break
+            sum_b = sum_b + float(t * hist[t])
+            m_b: float = sum_b / float(w_b)
+            m_f: float = (sum_all - sum_b) / float(w_f)
+            diff: float = m_b - m_f
+            var_between: float = (float(w_b) / ftotal) * (float(w_f) / ftotal) * diff * diff
+            if var_between > max_var:
+                max_var = var_between
+                best_t = t
+        t = t + 1
+    return best_t
+
+def otsu_threshold(img: Image) -> Image:
+    """Binarize img into 0/255 using Otsu's automatic threshold."""
+    thresh: int = otsu_threshold_value(img)
+    w: int = img.width()
+    h: int = img.height()
+    out_fmt: PixelFormat = PixelFormat.GRAY8
+    if img.pixel_format().has_alpha():
+        out_fmt = PixelFormat.RGBA8
+    out_mut: MutableImage = MutableImage.create(w, h, out_fmt, Pixel.transparent(), img.limits)
+
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            px: Pixel = img.get_pixel(x, y)
+            v: int = 0
+            if px.luma_srgb() > thresh:
+                v = 255
+            if out_fmt == PixelFormat.GRAY8:
+                out_mut.set_pixel(x, y, Pixel.gray(v))
+            else:
+                out_mut.set_pixel(x, y, Pixel.rgba(v, v, v, px.a))
+            x = x + 1
+        y = y + 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res
+
+class ConnectedComponent:
+    """Bounding box, area, and centroid of a labeled foreground component."""
+
+    label: int
+    area: int
+    min_x: int
+    min_y: int
+    max_x: int
+    max_y: int
+    centroid_x: float
+    centroid_y: float
+
+    def __init__(self, label: int, area: int, min_x: int, min_y: int, max_x: int, max_y: int, centroid_x: float, centroid_y: float) -> None:
+        self.label = label
+        self.area = area
+        self.min_x = min_x
+        self.min_y = min_y
+        self.max_x = max_x
+        self.max_y = max_y
+        self.centroid_x = centroid_x
+        self.centroid_y = centroid_y
+
+class ConnectedComponentsResult:
+    """Label map (0 = background, 1..count = components) and component statistics."""
+
+    width: int
+    height: int
+    count: int
+    labels: list[int]
+    components: list[ConnectedComponent]
+
+    def __init__(self, width: int, height: int, count: int, labels: list[int], components: list[ConnectedComponent]) -> None:
+        self.width = width
+        self.height = height
+        self.count = count
+        self.labels = labels
+        self.components = components
+
+def connected_components(img: Image, threshold_val: int, connectivity8: bool) -> ConnectedComponentsResult:
+    """Label foreground regions (luma > threshold_val) using iterative 4- or 8-connected flood fill."""
+    w: int = img.width()
+    h: int = img.height()
+    total: int = w * h
+    labels: list[int] = []
+    fg: list[int] = []
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            labels.append(0)
+            if img.get_pixel(x, y).luma_srgb() > threshold_val:
+                fg.append(1)
+            else:
+                fg.append(0)
+            x = x + 1
+        y = y + 1
+
+    comps: list[ConnectedComponent] = []
+    next_label: int = 1
+    y = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            idx: int = y * w + x
+            if fg[idx] == 1 and labels[idx] == 0:
+                lbl: int = next_label
+                next_label = next_label + 1
+                labels[idx] = lbl
+
+                qx: list[int] = [x]
+                qy: list[int] = [y]
+                head: int = 0
+                area: int = 0
+                sum_x: int = 0
+                sum_y: int = 0
+                min_x: int = x
+                max_x: int = x
+                min_y: int = y
+                max_y: int = y
+
+                while head < len(qx):
+                    cx: int = qx[head]
+                    cy: int = qy[head]
+                    head = head + 1
+                    area = area + 1
+                    sum_x = sum_x + cx
+                    sum_y = sum_y + cy
+                    if cx < min_x:
+                        min_x = cx
+                    if cx > max_x:
+                        max_x = cx
+                    if cy < min_y:
+                        min_y = cy
+                    if cy > max_y:
+                        max_y = cy
+
+                    dy: int = -1
+                    while dy <= 1:
+                        ny: int = cy + dy
+                        if ny >= 0 and ny < h:
+                            dx: int = -1
+                            while dx <= 1:
+                                if not (dx == 0 and dy == 0):
+                                    is_conn: bool = connectivity8 or (dx == 0 or dy == 0)
+                                    if is_conn:
+                                        nx: int = cx + dx
+                                        if nx >= 0 and nx < w:
+                                            nidx: int = ny * w + nx
+                                            if fg[nidx] == 1 and labels[nidx] == 0:
+                                                labels[nidx] = lbl
+                                                qx.append(nx)
+                                                qy.append(ny)
+                                dx = dx + 1
+                        dy = dy + 1
+
+                comps.append(ConnectedComponent(lbl, area, min_x, min_y, max_x, max_y, float(sum_x) / float(area), float(sum_y) / float(area)))
+            x = x + 1
+        y = y + 1
+
+    return ConnectedComponentsResult(w, h, len(comps), labels, comps)

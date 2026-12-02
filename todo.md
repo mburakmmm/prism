@@ -595,10 +595,10 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 - [x] **Çıkış Kapısı:** Native shim testleri (`ctest` 1/1 yeşil) + `benchmarks/scripts/run_benchmarks.nox` ile önceki sürüme göre ölçülü hızlanma raporu (`docs/performance.md`, LLVM `gaussian_blur` `3.23x` hızlanma) ve 22/22 test suite yeşil.
 
 ### Faz F21 — `v1.5.0`: Perspektif, Akıllı Kırpma & İleri Görüntü Analizi
-- [ ] `transforms/perspective.nox`: 3×3 homografi matrisi (`PerspectiveMatrix3x3`, terslenebilirlik/singularity doğrulaması) ve perspektif warp.
-- [ ] `transforms/smart_crop.nox`: Entropi/kenar/saliency tabanlı akıllı kırpma (`smart_crop(img, w, h)`).
-- [ ] `filters/advanced.nox`: Bilateral filtre, Otsu otomatik eşikleme ve bağlı bileşen analizi (connected components).
-- [ ] `tests/differential/`: Harici referans araçlarla (Python Pillow / macOS `sips`) diferansiyel piksel karşılaştırma suite'i.
+- [x] `transforms/perspective.nox`: 3×3 homografi matrisi (`PerspectiveMatrix3x3`, terslenebilirlik/singularity doğrulaması) ve perspektif warp.
+- [x] `transforms/smart_crop.nox`: Entropi/kenar/saliency tabanlı akıllı kırpma (`find_smart_crop`, `smart_crop(img, w, h)`).
+- [x] `filters/advanced.nox`: Bilateral filtre (`bilateral_filter`), Otsu otomatik eşikleme (`otsu_threshold_value`, `otsu_threshold`) ve bağlı bileşen analizi (`connected_components`).
+- [x] `tests/differential/`: Harici referans araçla (macOS `/usr/bin/sips`) diferansiyel piksel karşılaştırma suite'i (`tests/differential/sips_diff_test.nox`, 24/24 suite yeşil).
 
 ### Faz F22 — `v2.0.0`: Mobil Doğrulama, İmzalı Yayın & GPU Backend Arayüzü
 - [ ] Android (arm64-v8a) ve iOS (arm64) çapraz derleme + `docs/compatibility.md` içinde `VERIFIED` durumuna geçiş.
@@ -1200,4 +1200,23 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
   => gaussian_blur_128x128_r2 p50_us=5499 (3.23x speedup vs v0.9.9)
   noxc run --backend qbe benchmarks/scripts/run_benchmarks.nox
   => gaussian_blur_128x128_r2 p50_us=8134 (2.34x speedup vs v0.9.9)
+  ```
+
+### Faz F21 (`v1.5.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon), `/usr/bin/sips`.
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding transforms/perspective.nox
+  noxc check --profile freestanding transforms/smart_crop.nox
+  noxc check --profile freestanding filters/advanced.nox
+  => 0 type errors
+
+  noxc test
+  => 24 passed, 0 failed (24 total, including perspective_analysis_test-ok & sips_diff_test-ok)
+
+  noxc test --backend qbe
+  => 24 passed, 0 failed (24 total, including perspective_analysis_test-ok & sips_diff_test-ok)
   ```

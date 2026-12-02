@@ -100,6 +100,8 @@ jobs:
           noxc check --profile freestanding draw/text.nox
           noxc check --profile freestanding draw/ttf.nox
           noxc check --profile freestanding draw/vector.nox
+          noxc check --profile freestanding transforms/perspective.nox
+          noxc check --profile freestanding transforms/smart_crop.nox
           noxc check --profile freestanding animation/frame.nox
           noxc check --profile freestanding animation/timeline.nox
           noxc check --profile freestanding animation/gif.nox

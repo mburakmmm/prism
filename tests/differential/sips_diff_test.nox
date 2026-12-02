@@ -1,0 +1,99 @@
+import nox.bytes
+import nox.fs
+import nox.test
+from nox.buffer import Buffer
+from nox.process import Command, Output
+from codecs.bmp import decode_bmp, encode_bmp
+from codecs.png import decode_png, encode_png
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits
+from core.options import DecodeOptions, EncodeOptions
+from core.pixel import Pixel, PixelFormat
+from filters.effects import image_mse, image_psnr
+from transforms.flip import flip_horizontal
+from transforms.resample import ResampleFilter
+from transforms.resize import resize_exact
+from transforms.rotate import rotate90
+
+def _cleanup(path: str) -> None:
+    if nox.fs.exists(path):
+        nox.fs.remove_file(path)
+
+def _build_grad_rgb(w: int, h: int) -> Image:
+    lim: ResourceLimits = ResourceLimits.default()
+    mut: MutableImage = MutableImage.create(w, h, PixelFormat.RGB8, Pixel.rgb(0, 0, 0), lim)
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            r: int = (x * 255) // (w - 1)
+            g: int = (y * 255) // (h - 1)
+            b: int = ((x + y) * 127) // (w + h - 2)
+            mut.set_pixel(x, y, Pixel.rgb(r, g, b))
+            x = x + 1
+        y = y + 1
+    return mut.to_image()
+
+def test_differential_against_sips() -> None:
+    if not nox.fs.exists("/usr/bin/sips"):
+        print("sips_diff_test-skipped (no /usr/bin/sips)")
+        return
+
+    if not nox.fs.exists("tests/tmp"):
+        nox.fs.create_dir_all("tests/tmp")
+
+    src_png: str = "tests/tmp/diff_src.png"
+    sips_bmp: str = "tests/tmp/diff_sips.bmp"
+    sips_flip: str = "tests/tmp/diff_sips_flip.png"
+    sips_rot: str = "tests/tmp/diff_sips_rot90.png"
+    sips_res: str = "tests/tmp/diff_sips_res.png"
+    _cleanup(src_png)
+    _cleanup(sips_bmp)
+    _cleanup(sips_flip)
+    _cleanup(sips_rot)
+    _cleanup(sips_res)
+
+    img: Image = _build_grad_rgb(24, 16)
+    eopt: EncodeOptions = EncodeOptions.default()
+    eopt.overwrite = True
+    dopt: DecodeOptions = DecodeOptions.default()
+
+    png_buf: Buffer = encode_png(img, eopt)
+    nox.fs.write_string_atomic(src_png, nox.bytes.to_str(png_buf))
+
+    # 1. Differential PNG -> BMP conversion
+    o1: Output = Command("/usr/bin/sips").arg("-s").arg("format").arg("bmp").arg(src_png).arg("--out").arg(sips_bmp).run()
+    nox.test.assert_true(o1.success(), "sips png->bmp failed: " + o1.stderr)
+    bmp_decoded: Image = decode_bmp(nox.bytes.from_str(nox.fs.read_to_string(sips_bmp)), dopt)
+    nox.test.assert_true(image_mse(img, bmp_decoded) == 0.0, "Prism PNG vs sips BMP MSE must be 0.0")
+
+    # 2. Differential horizontal flip
+    o2: Output = Command("/usr/bin/sips").arg("-f").arg("horizontal").arg(src_png).arg("--out").arg(sips_flip).run()
+    nox.test.assert_true(o2.success(), "sips flip failed: " + o2.stderr)
+    sips_flip_img: Image = decode_png(nox.bytes.from_str(nox.fs.read_to_string(sips_flip)), dopt)
+    prism_flip_img: Image = flip_horizontal(img)
+    nox.test.assert_true(image_mse(prism_flip_img, sips_flip_img) == 0.0, "Prism flip_horizontal vs sips MSE must be 0.0")
+
+    # 3. Differential 90-degree clockwise rotation
+    o3: Output = Command("/usr/bin/sips").arg("-r").arg("90").arg(src_png).arg("--out").arg(sips_rot).run()
+    nox.test.assert_true(o3.success(), "sips rotate 90 failed: " + o3.stderr)
+    sips_rot_img: Image = decode_png(nox.bytes.from_str(nox.fs.read_to_string(sips_rot)), dopt)
+    prism_rot_img: Image = rotate90(img)
+    nox.test.assert_true(image_mse(prism_rot_img, sips_rot_img) == 0.0, "Prism rotate90 vs sips MSE must be 0.0")
+
+    # 4. Differential resize (24x16 -> 12x8): PSNR >= 25 dB across resampling kernels
+    o4: Output = Command("/usr/bin/sips").arg("-z").arg("8").arg("12").arg(src_png).arg("--out").arg(sips_res).run()
+    nox.test.assert_true(o4.success(), "sips resize failed: " + o4.stderr)
+    sips_res_img: Image = decode_png(nox.bytes.from_str(nox.fs.read_to_string(sips_res)), dopt)
+    prism_res_img: Image = resize_exact(img, 12, 8, ResampleFilter.BILINEAR, True, False)
+    psnr_val: float = image_psnr(prism_res_img, sips_res_img)
+    nox.test.assert_true(psnr_val >= 25.0, "Prism resize vs sips PSNR too low: " + str(psnr_val))
+
+    _cleanup(src_png)
+    _cleanup(sips_bmp)
+    _cleanup(sips_flip)
+    _cleanup(sips_rot)
+    _cleanup(sips_res)
+
+test_differential_against_sips()
+print("sips_diff_test-ok")

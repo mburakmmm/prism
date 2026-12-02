@@ -2,6 +2,15 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [1.5.0] — 2026-12-02 (Phase F21 — Perspective Homography, Smart Crop, Bilateral/Otsu/Connected Components & Differential Suite)
+
+### Added
+
+- `transforms/perspective.nox`: Freestanding-compatible 3×3 projective homography (`PerspectiveMatrix3x3`, `from_quad_to_quad` 8×8 Gaussian elimination, `invert`, `map_point`, `perspective_transform` with singularity rejection).
+- `transforms/smart_crop.nox`: Freestanding-compatible saliency-based smart crop (`SmartCropRegion`, `find_smart_crop`, `smart_crop`) using Sobel edge magnitude, local saturation, center-bias, and a 2D summed-area table.
+- `filters/advanced.nox`: Added `bilateral_filter` (edge-preserving `Span` filter), `otsu_threshold_value`, `otsu_threshold`, and iterative 4/8-connected component labeling (`ConnectedComponent`, `ConnectedComponentsResult`, `connected_components`).
+- `tests/unit/perspective_analysis_test.nox` & `tests/differential/sips_diff_test.nox`: Unit and macOS `/usr/bin/sips` differential pixel comparison suites (PNG↔BMP, flip, rotate90 MSE=0.0, resize PSNR >= 25 dB) verified on LLVM and QBE (24/24 suites).
+
 ## [1.4.0] — 2026-12-02 (Phase F20 — Opt-In Native Codec C Shims & Performance Optimization)
 
 ### Added

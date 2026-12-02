@@ -45,7 +45,7 @@ from draw.shapes import draw_circle, draw_ellipse, draw_line, draw_rect, draw_ro
 from draw.text import TextAlign, TextMetrics, draw_text, measure_text
 from draw.ttf import TtfFont, TtfGlyphBitmap, build_minimal_test_ttf, draw_ttf_text, measure_ttf_text, parse_ttf_font, rasterize_ttf_glyph
 from draw.vector import GradientStop, LineCap, LineJoin, LinearGradient, RadialGradient, StrokeStyle, draw_styled_polyline, fill_circle_radial_gradient, fill_rect_linear_gradient, fill_rect_radial_gradient
-from filters.advanced import canny_edges, clahe
+from filters.advanced import ConnectedComponent, ConnectedComponentsResult, bilateral_filter, canny_edges, clahe, connected_components, otsu_threshold, otsu_threshold_value
 from filters.convolution import MAX_KERNEL_SIZE, convolve
 from filters.edges import emboss, laplacian, prewitt, sobel
 from filters.effects import ChannelStats, average_hash, channel_histogram, compute_channel_stats, difference_hash, histogram_equalize, image_mae, image_mse, image_psnr, image_ssim, pixelate, sepia, vignette
@@ -68,11 +68,13 @@ from transforms.border import BorderMode, pad_image, pad_with_mode, sample_with_
 from transforms.crop import CropBoundsPolicy, crop_image, crop_with_policy
 from transforms.flip import flip_horizontal, flip_vertical, transpose, transverse
 from transforms.hdr_ops import gaussian_blur_f32, resize_image16, resize_image_f32
+from transforms.perspective import PerspectiveMatrix3x3, perspective_transform
 from transforms.resample import ResampleFilter, bicubic_weight, is_finite_float, lanczos_weight, require_finite_float, sample_area_box, sample_image_at, sinc
 from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_image, resize_with_options, thumbnail
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
+from transforms.smart_crop import SmartCropRegion, find_smart_crop, smart_crop
 
-PRISM_VERSION: str = "1.4.0"
+PRISM_VERSION: str = "1.5.0"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

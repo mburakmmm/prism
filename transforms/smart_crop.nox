@@ -1,0 +1,175 @@
+import nox.mathx
+from core.errors import DimensionError
+from core.image import Image
+from core.pixel import Pixel
+from transforms.crop import crop_image
+
+__all__: list[str] = ["SmartCropRegion", "find_smart_crop", "smart_crop"]
+
+class SmartCropRegion:
+    """Best saliency crop rectangle (x, y, width, height) and its score."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+    score: float
+
+    def __init__(self, x: int, y: int, width: int, height: int, score: float) -> None:
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.score = score
+
+def _luma_at(img: Image, x: int, y: int) -> int:
+    w: int = img.width()
+    h: int = img.height()
+    cx: int = x
+    cy: int = y
+    if cx < 0:
+        cx = 0
+    elif cx >= w:
+        cx = w - 1
+    if cy < 0:
+        cy = 0
+    elif cy >= h:
+        cy = h - 1
+    return img.get_pixel(cx, cy).luma_srgb()
+
+def _rect_sum(sat: list[float], sw: int, x: int, y: int, rw: int, rh: int) -> float:
+    x1: int = x
+    y1: int = y
+    x2: int = x + rw
+    y2: int = y + rh
+    return sat[y2 * sw + x2] - sat[y1 * sw + x2] - sat[y2 * sw + x1] + sat[y1 * sw + x1]
+
+def find_smart_crop(img: Image, target_w: int, target_h: int) -> SmartCropRegion:
+    """Locate the highest-saliency (edge + saturation + center-bias) crop window of size target_w x target_h."""
+    w: int = img.width()
+    h: int = img.height()
+    if target_w <= 0 or target_h <= 0:
+        raise DimensionError("smart_crop target_w and target_h must be positive")
+    if target_w > w or target_h > h:
+        raise DimensionError("smart_crop target dimensions (" + str(target_w) + "x" + str(target_h) + ") exceed image dimensions (" + str(w) + "x" + str(h) + ")")
+
+    # Build 2D summed-area table of per-pixel saliency
+    sw: int = w + 1
+    sat: list[float] = []
+    total_sat: int = (w + 1) * (h + 1)
+    i: int = 0
+    while i < total_sat:
+        sat.append(0.0)
+        i = i + 1
+
+    half_w: float = float(w) * 0.5
+    half_h: float = float(h) * 0.5
+    if half_w < 1.0:
+        half_w = 1.0
+    if half_h < 1.0:
+        half_h = 1.0
+
+    y: int = 0
+    while y < h:
+        row_acc: float = 0.0
+        dy_c: float = (float(y) + 0.5 - half_h) / half_h
+        x: int = 0
+        while x < w:
+            # Sobel edge magnitude
+            l00: int = _luma_at(img, x - 1, y - 1)
+            l10: int = _luma_at(img, x, y - 1)
+            l20: int = _luma_at(img, x + 1, y - 1)
+            l01: int = _luma_at(img, x - 1, y)
+            l21: int = _luma_at(img, x + 1, y)
+            l02: int = _luma_at(img, x - 1, y + 1)
+            l12: int = _luma_at(img, x, y + 1)
+            l22: int = _luma_at(img, x + 1, y + 1)
+            gx: int = -l00 + l20 - 2 * l01 + 2 * l21 - l02 + l22
+            gy: int = -l00 - 2 * l10 - l20 + l02 + 2 * l12 + l22
+            edge: float = nox.mathx.sqrt(float(gx * gx + gy * gy)) / 1020.0
+
+            # Local color saturation / vibrancy
+            px: Pixel = img.get_pixel(x, y)
+            mx_c: int = px.r
+            if px.g > mx_c:
+                mx_c = px.g
+            if px.b > mx_c:
+                mx_c = px.b
+            mn_c: int = px.r
+            if px.g < mn_c:
+                mn_c = px.g
+            if px.b < mn_c:
+                mn_c = px.b
+            sat_v: float = float(mx_c - mn_c) / 255.0
+            alpha_v: float = float(px.a) / 255.0
+
+            # Mild center bias
+            dx_c: float = (float(x) + 0.5 - half_w) / half_w
+            dist2: float = dx_c * dx_c + dy_c * dy_c
+            center_w: float = 1.0 - 0.15 * dist2
+            if center_w < 0.5:
+                center_w = 0.5
+
+            sal: float = (edge * 2.5 + sat_v * 0.8 + 0.05) * alpha_v * center_w
+            row_acc = row_acc + sal
+            sat[(y + 1) * sw + (x + 1)] = sat[y * sw + (x + 1)] + row_acc
+            x = x + 1
+        y = y + 1
+
+    max_x: int = w - target_w
+    max_y: int = h - target_h
+    step_x: int = 1
+    step_y: int = 1
+    if max_x > 64:
+        step_x = max_x // 32
+    if max_y > 64:
+        step_y = max_y // 32
+
+    best_x: int = 0
+    best_y: int = 0
+    best_score: float = -1.0
+
+    cy: int = 0
+    while cy <= max_y:
+        cx: int = 0
+        while cx <= max_x:
+            sc: float = _rect_sum(sat, sw, cx, cy, target_w, target_h)
+            if sc > best_score:
+                best_score = sc
+                best_x = cx
+                best_y = cy
+            cx = cx + step_x
+        cy = cy + step_y
+
+    # Local 1-px refinement around coarse winner
+    if step_x > 1 or step_y > 1:
+        rx0: int = best_x - step_x
+        if rx0 < 0:
+            rx0 = 0
+        rx1: int = best_x + step_x
+        if rx1 > max_x:
+            rx1 = max_x
+        ry0: int = best_y - step_y
+        if ry0 < 0:
+            ry0 = 0
+        ry1: int = best_y + step_y
+        if ry1 > max_y:
+            ry1 = max_y
+        fy: int = ry0
+        while fy <= ry1:
+            fx: int = rx0
+            while fx <= rx1:
+                sc2: float = _rect_sum(sat, sw, fx, fy, target_w, target_h)
+                if sc2 > best_score:
+                    best_score = sc2
+                    best_x = fx
+                    best_y = fy
+                fx = fx + 1
+            fy = fy + 1
+
+    return SmartCropRegion(best_x, best_y, target_w, target_h, best_score)
+
+def smart_crop(img: Image, target_w: int, target_h: int) -> Image:
+    """Crop img to target_w x target_h around the highest-saliency region."""
+    reg: SmartCropRegion = find_smart_crop(img, target_w, target_h)
+    return crop_image(img, reg.x, reg.y, reg.width, reg.height)

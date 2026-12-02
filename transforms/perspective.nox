@@ -1,0 +1,274 @@
+import nox.mathx
+from core.color import clamp_u8
+from core.errors import DimensionError
+from core.image import Image, MutableImage
+from core.pixel import Pixel
+from transforms.resample import ResampleFilter, require_finite_float
+
+__all__: list[str] = ["PerspectiveMatrix3x3", "perspective_transform"]
+
+def _solve_linear_8x8(a_in: list[float], b_in: list[float]) -> list[float]:
+    # Gaussian elimination with partial pivoting for 8x8 system
+    n: int = 8
+    a: list[float] = []
+    b: list[float] = []
+    i: int = 0
+    while i < 64:
+        a.append(a_in[i])
+        i = i + 1
+    i = 0
+    while i < 8:
+        b.append(b_in[i])
+        i = i + 1
+
+    col: int = 0
+    while col < n:
+        piv_row: int = col
+        piv_val: float = nox.mathx.abs(a[col * n + col])
+        r: int = col + 1
+        while r < n:
+            cand: float = nox.mathx.abs(a[r * n + col])
+            if cand > piv_val:
+                piv_val = cand
+                piv_row = r
+            r = r + 1
+        if piv_val <= 1.0e-12:
+            raise DimensionError("perspective quad points are singular or collinear")
+
+        if piv_row != col:
+            k: int = col
+            while k < n:
+                tmp: float = a[col * n + k]
+                a[col * n + k] = a[piv_row * n + k]
+                a[piv_row * n + k] = tmp
+                k = k + 1
+            btmp: float = b[col]
+            b[col] = b[piv_row]
+            b[piv_row] = btmp
+
+        diag: float = a[col * n + col]
+        r2: int = col + 1
+        while r2 < n:
+            factor: float = a[r2 * n + col] / diag
+            if factor != 0.0:
+                k2: int = col
+                while k2 < n:
+                    a[r2 * n + k2] = a[r2 * n + k2] - factor * a[col * n + k2]
+                    k2 = k2 + 1
+                b[r2] = b[r2] - factor * b[col]
+            r2 = r2 + 1
+        col = col + 1
+
+    x: list[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    row: int = n - 1
+    while row >= 0:
+        acc: float = b[row]
+        c: int = row + 1
+        while c < n:
+            acc = acc - a[row * n + c] * x[c]
+            c = c + 1
+        x[row] = acc / a[row * n + row]
+        row = row - 1
+    return x
+
+class PerspectiveMatrix3x3:
+    """3x3 projective homography matrix mapping (x, y, 1) -> (x', y', w')."""
+
+    m00: float
+    m01: float
+    m02: float
+    m10: float
+    m11: float
+    m12: float
+    m20: float
+    m21: float
+    m22: float
+
+    def __init__(self, m00: float, m01: float, m02: float, m10: float, m11: float, m12: float, m20: float, m21: float, m22: float) -> None:
+        self.m00 = require_finite_float(m00, "m00")
+        self.m01 = require_finite_float(m01, "m01")
+        self.m02 = require_finite_float(m02, "m02")
+        self.m10 = require_finite_float(m10, "m10")
+        self.m11 = require_finite_float(m11, "m11")
+        self.m12 = require_finite_float(m12, "m12")
+        self.m20 = require_finite_float(m20, "m20")
+        self.m21 = require_finite_float(m21, "m21")
+        self.m22 = require_finite_float(m22, "m22")
+
+    @staticmethod
+    def identity() -> PerspectiveMatrix3x3:
+
+        return PerspectiveMatrix3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+    @staticmethod
+    def from_quad_to_quad(src_pts: list[float], dst_pts: list[float]) -> PerspectiveMatrix3x3:
+
+        """Compute homography mapping 4 source points [x0,y0, x1,y1, x2,y2, x3,y3] to 4 destination points."""
+        if len(src_pts) != 8 or len(dst_pts) != 8:
+            raise DimensionError("from_quad_to_quad requires 8 floats (4 x,y pairs) for src_pts and dst_pts")
+        i: int = 0
+        while i < 8:
+            require_finite_float(src_pts[i], "src_pts")
+            require_finite_float(dst_pts[i], "dst_pts")
+            i = i + 1
+
+        mat: list[float] = []
+        rhs: list[float] = []
+        j: int = 0
+        while j < 64:
+            mat.append(0.0)
+            j = j + 1
+        j = 0
+        while j < 8:
+            rhs.append(0.0)
+            j = j + 1
+
+        p: int = 0
+        while p < 4:
+            sx: float = src_pts[p * 2]
+            sy: float = src_pts[p * 2 + 1]
+            dx: float = dst_pts[p * 2]
+            dy: float = dst_pts[p * 2 + 1]
+
+            r0: int = (p * 2) * 8
+            mat[r0 + 0] = sx
+            mat[r0 + 1] = sy
+            mat[r0 + 2] = 1.0
+            mat[r0 + 6] = -dx * sx
+            mat[r0 + 7] = -dx * sy
+            rhs[p * 2] = dx
+
+            r1: int = (p * 2 + 1) * 8
+            mat[r1 + 3] = sx
+            mat[r1 + 4] = sy
+            mat[r1 + 5] = 1.0
+            mat[r1 + 6] = -dy * sx
+            mat[r1 + 7] = -dy * sy
+            rhs[p * 2 + 1] = dy
+            p = p + 1
+
+        sol: list[float] = _solve_linear_8x8(mat, rhs)
+        return PerspectiveMatrix3x3(sol[0], sol[1], sol[2], sol[3], sol[4], sol[5], sol[6], sol[7], 1.0)
+
+    def determinant(self) -> float:
+
+        return (
+            self.m00 * (self.m11 * self.m22 - self.m12 * self.m21)
+            - self.m01 * (self.m10 * self.m22 - self.m12 * self.m20)
+            + self.m02 * (self.m10 * self.m21 - self.m11 * self.m20)
+        )
+
+    def invert(self) -> PerspectiveMatrix3x3:
+
+        det: float = self.determinant()
+        if nox.mathx.abs(det) <= 1.0e-12:
+            raise DimensionError("perspective matrix is singular and cannot be inverted")
+        inv_det: float = 1.0 / det
+        c00: float = (self.m11 * self.m22 - self.m12 * self.m21) * inv_det
+        c01: float = (self.m02 * self.m21 - self.m01 * self.m22) * inv_det
+        c02: float = (self.m01 * self.m12 - self.m02 * self.m11) * inv_det
+        c10: float = (self.m12 * self.m20 - self.m10 * self.m22) * inv_det
+        c11: float = (self.m00 * self.m22 - self.m02 * self.m20) * inv_det
+        c12: float = (self.m02 * self.m10 - self.m00 * self.m12) * inv_det
+        c20: float = (self.m10 * self.m21 - self.m11 * self.m20) * inv_det
+        c21: float = (self.m01 * self.m20 - self.m00 * self.m21) * inv_det
+        c22: float = (self.m00 * self.m11 - self.m01 * self.m10) * inv_det
+        return PerspectiveMatrix3x3(c00, c01, c02, c10, c11, c12, c20, c21, c22)
+
+    def map_point(self, x: float, y: float) -> list[float]:
+
+        w: float = self.m20 * x + self.m21 * y + self.m22
+        if nox.mathx.abs(w) <= 1.0e-12:
+            raise DimensionError("perspective projection denominator is zero")
+        ox: float = (self.m00 * x + self.m01 * y + self.m02) / w
+        oy: float = (self.m10 * x + self.m11 * y + self.m12) / w
+        return [ox, oy]
+
+def _sample_perspective_pixel(img: Image, sx: float, sy: float, bg_px: Pixel, filter: ResampleFilter) -> Pixel:
+    w: int = img.width()
+    h: int = img.height()
+    if sx < -0.5 or sy < -0.5 or sx >= float(w) - 0.5 or sy >= float(h) - 0.5:
+        return bg_px
+
+    if filter == ResampleFilter.NEAREST:
+        nx: int = int(nox.mathx.floor(sx + 0.5))
+        ny: int = int(nox.mathx.floor(sy + 0.5))
+        if nx < 0 or nx >= w or ny < 0 or ny >= h:
+            return bg_px
+        return img.get_pixel(nx, ny)
+
+    x0: int = int(nox.mathx.floor(sx))
+    y0: int = int(nox.mathx.floor(sy))
+    fx: float = sx - float(x0)
+    fy: float = sy - float(y0)
+
+    sum_w: float = 0.0
+    sum_wa: float = 0.0
+    sum_r: float = 0.0
+    sum_g: float = 0.0
+    sum_b: float = 0.0
+
+    dy: int = 0
+    while dy <= 1:
+        wy: float = 1.0 - fy
+        if dy == 1:
+            wy = fy
+        iy: int = y0 + dy
+        dx: int = 0
+        while dx <= 1:
+            wx: float = 1.0 - fx
+            if dx == 1:
+                wx = fx
+            ix: int = x0 + dx
+            w_xy: float = wx * wy
+            px: Pixel = bg_px
+            if ix >= 0 and ix < w and iy >= 0 and iy < h:
+                px = img.get_pixel(ix, iy)
+            sum_w = sum_w + w_xy
+            a_norm: float = float(px.a) / 255.0
+            wa: float = w_xy * a_norm
+            sum_wa = sum_wa + wa
+            sum_r = sum_r + wa * float(px.r)
+            sum_g = sum_g + wa * float(px.g)
+            sum_b = sum_b + wa * float(px.b)
+            dx = dx + 1
+        dy = dy + 1
+
+    out_a: int = clamp_u8(int(sum_wa / sum_w * 255.0 + 0.5))
+    if out_a == 0 or sum_wa <= 1.0e-9:
+        return Pixel.transparent()
+    return Pixel.rgba(
+        clamp_u8(int(sum_r / sum_wa + 0.5)),
+        clamp_u8(int(sum_g / sum_wa + 0.5)),
+        clamp_u8(int(sum_b / sum_wa + 0.5)),
+        out_a
+    )
+
+def perspective_transform(img: Image, matrix: PerspectiveMatrix3x3, out_w: int, out_h: int, bg_px: Pixel, filter: ResampleFilter) -> Image:
+    """Warp img using a forward PerspectiveMatrix3x3 via inverse mapping."""
+    if out_w <= 0 or out_h <= 0:
+        raise DimensionError("perspective_transform out_w and out_h must be positive")
+    inv: PerspectiveMatrix3x3 = matrix.invert()
+    mut: MutableImage = MutableImage.create(out_w, out_h, img.pixel_format(), bg_px, img.limits)
+
+    y: int = 0
+    while y < out_h:
+        dy: float = float(y) + 0.5
+        x: int = 0
+        while x < out_w:
+            dx: float = float(x) + 0.5
+            denom: float = inv.m20 * dx + inv.m21 * dy + inv.m22
+            if nox.mathx.abs(denom) <= 1.0e-12:
+                mut.set_pixel(x, y, bg_px)
+            else:
+                sx: float = (inv.m00 * dx + inv.m01 * dy + inv.m02) / denom - 0.5
+                sy: float = (inv.m10 * dx + inv.m11 * dy + inv.m12) / denom - 0.5
+                mut.set_pixel(x, y, _sample_perspective_pixel(img, sx, sy, bg_px, filter))
+            x = x + 1
+        y = y + 1
+
+    res: Image = mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res

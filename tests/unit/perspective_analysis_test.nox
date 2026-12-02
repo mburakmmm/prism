@@ -1,0 +1,126 @@
+import nox.test
+from core.errors import DimensionError
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits
+from core.pixel import Pixel, PixelFormat
+from filters.advanced import ConnectedComponent, ConnectedComponentsResult, bilateral_filter, connected_components, otsu_threshold, otsu_threshold_value
+from transforms.perspective import PerspectiveMatrix3x3, perspective_transform
+from transforms.resample import ResampleFilter
+from transforms.smart_crop import SmartCropRegion, find_smart_crop, smart_crop
+
+def test_perspective_matrix_and_warp() -> None:
+    ident: PerspectiveMatrix3x3 = PerspectiveMatrix3x3.identity()
+    pt: list[float] = ident.map_point(10.0, 20.0)
+    nox.test.assert_true(abs(pt[0] - 10.0) < 1.0e-6 and abs(pt[1] - 20.0) < 1.0e-6, "identity map_point")
+
+    # Singular matrix rejection
+    sing_caught: bool = False
+    try:
+        sing: PerspectiveMatrix3x3 = PerspectiveMatrix3x3(1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        sing.invert()
+    except DimensionError:
+        sing_caught = True
+    nox.test.assert_true(sing_caught, "singular perspective matrix must raise DimensionError")
+
+    # Quad-to-quad homography (scale 2x)
+    src_q: list[float] = [0.0, 0.0, 8.0, 0.0, 8.0, 8.0, 0.0, 8.0]
+    dst_q: list[float] = [0.0, 0.0, 16.0, 0.0, 16.0, 16.0, 0.0, 16.0]
+    hmat: PerspectiveMatrix3x3 = PerspectiveMatrix3x3.from_quad_to_quad(src_q, dst_q)
+    mapped: list[float] = hmat.map_point(4.0, 4.0)
+    nox.test.assert_true(abs(mapped[0] - 8.0) < 1.0e-4 and abs(mapped[1] - 8.0) < 1.0e-4, "quad scale map_point")
+
+    # Collinear quad rejection
+    col_caught: bool = False
+    try:
+        PerspectiveMatrix3x3.from_quad_to_quad([0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0], dst_q)
+    except DimensionError:
+        col_caught = True
+    nox.test.assert_true(col_caught, "collinear quad must raise DimensionError")
+
+    # Warp a 16x16 image with a bright center square
+    lim: ResourceLimits = ResourceLimits.default()
+    mut: MutableImage = MutableImage.create(16, 16, PixelFormat.RGBA8, Pixel.rgba(10, 20, 30, 255), lim)
+    y: int = 4
+    while y < 12:
+        x: int = 4
+        while x < 12:
+            mut.set_pixel(x, y, Pixel.rgba(220, 40, 50, 255))
+            x = x + 1
+        y = y + 1
+    src_img: Image = mut.to_image()
+
+    warped: Image = perspective_transform(src_img, hmat, 32, 32, Pixel.transparent(), ResampleFilter.BILINEAR)
+    nox.test.assert_eq_int(warped.width(), 32, "warped width")
+    nox.test.assert_eq_int(warped.height(), 32, "warped height")
+    center_px: Pixel = warped.get_pixel(16, 16)
+    nox.test.assert_true(center_px.r > 200 and center_px.g < 60, "warped center preserves red square")
+
+def test_smart_crop_saliency() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    # Flat dark background on left, high-contrast colorful subject on right [20..30, 4..14]
+    mut: MutableImage = MutableImage.create(32, 16, PixelFormat.RGBA8, Pixel.rgba(20, 20, 20, 255), lim)
+    y: int = 4
+    while y < 14:
+        x: int = 20
+        while x < 30:
+            if (x + y) % 2 == 0:
+                mut.set_pixel(x, y, Pixel.rgba(255, 40, 40, 255))
+            else:
+                mut.set_pixel(x, y, Pixel.rgba(20, 220, 255, 255))
+            x = x + 1
+        y = y + 1
+    img: Image = mut.to_image()
+
+    reg: SmartCropRegion = find_smart_crop(img, 12, 12)
+    nox.test.assert_eq_int(reg.width, 12, "smart crop width")
+    nox.test.assert_eq_int(reg.height, 12, "smart crop height")
+    nox.test.assert_true(reg.x >= 16, "smart crop should focus on salient right half, got x=" + str(reg.x))
+
+    cropped: Image = smart_crop(img, 12, 12)
+    nox.test.assert_eq_int(cropped.width(), 12, "smart_crop image width")
+    nox.test.assert_eq_int(cropped.height(), 12, "smart_crop image height")
+
+def test_bilateral_otsu_and_connected_components() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    # Step edge: left half dark (30), right half bright (220)
+    mut: MutableImage = MutableImage.create(16, 12, PixelFormat.RGB8, Pixel.rgb(30, 30, 30), lim)
+    y: int = 0
+    while y < 12:
+        x: int = 8
+        while x < 16:
+            mut.set_pixel(x, y, Pixel.rgb(220, 220, 220))
+            x = x + 1
+        y = y + 1
+    step_img: Image = mut.to_image()
+
+    # Bilateral preserves crisp step edge
+    bf: Image = bilateral_filter(step_img, 2, 2.0, 15.0)
+    nox.test.assert_true(bf.get_pixel(6, 6).r < 50, "bilateral preserves dark side of edge")
+    nox.test.assert_true(bf.get_pixel(9, 6).r > 200, "bilateral preserves bright side of edge")
+
+    # Otsu separates bimodal 30 vs 220 cleanly
+    th: int = otsu_threshold_value(step_img)
+    nox.test.assert_true(th >= 30 and th < 220, "otsu threshold between modes: " + str(th))
+    bin_img: Image = otsu_threshold(step_img)
+    nox.test.assert_eq_int(bin_img.get_pixel(2, 5).r, 0, "otsu dark side -> 0")
+    nox.test.assert_eq_int(bin_img.get_pixel(12, 5).r, 255, "otsu bright side -> 255")
+
+    # Connected components: two diagonal pixels -> 2 components in 4-conn, 1 component in 8-conn
+    cc_mut: MutableImage = MutableImage.create(8, 8, PixelFormat.GRAY8, Pixel.gray(0), lim)
+    cc_mut.set_pixel(2, 2, Pixel.gray(255))
+    cc_mut.set_pixel(3, 3, Pixel.gray(255))
+    cc_mut.set_pixel(6, 6, Pixel.gray(255))
+    cc_img: Image = cc_mut.to_image()
+
+    res4: ConnectedComponentsResult = connected_components(cc_img, 128, False)
+    nox.test.assert_eq_int(res4.count, 3, "4-connectivity should find 3 isolated pixels")
+
+    res8: ConnectedComponentsResult = connected_components(cc_img, 128, True)
+    nox.test.assert_eq_int(res8.count, 2, "8-connectivity should merge diagonal pair -> 2 components")
+    c0: ConnectedComponent = res8.components[0]
+    nox.test.assert_eq_int(c0.area, 2, "merged diagonal component area == 2")
+
+test_perspective_matrix_and_warp()
+test_smart_crop_saliency()
+test_bilateral_otsu_and_connected_components()
+print("perspective_analysis_test-ok")

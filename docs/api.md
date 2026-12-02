@@ -1,7 +1,7 @@
 # Prism Public API Reference & SemVer 1.0.0 Contract
 
 > **Stable Entry Point:** [`prism.nox`](../prism.nox)  
-> **Active Version:** `1.4.0` (`PRISM_VERSION`)  
+> **Active Version:** `1.5.0` (`PRISM_VERSION`)  
 > **Compatibility Policy:** Semantic Versioning (`MAJOR.MINOR.PATCH`)
 
 ---
@@ -47,8 +47,8 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 
 ## 5. Geometry, Filters, Compositing & Drawing
 
-- **Transforms (`transforms/*`):** `crop_image`, `crop_with_policy` (`CropBoundsPolicy`), `pad_image`, `pad_with_mode` (`BorderMode`), `flip_horizontal`, `flip_vertical`, `transpose`, `transverse`, `rotate90`/`180`/`270`, `rotate_arbitrary`, `apply_exif_orientation`, `normalize_orientation`, `ResampleFilter`, `ResizeFit`, `ResizeOptions`, `resize_exact`, `resize_image`, `resize_with_options`, `thumbnail`, `AffineMatrix2D`, `affine_transform`, `resize_image16`, `resize_image_f32`, `gaussian_blur_f32`.
-- **Filters & Analysis (`filters/*`):** `convolve`, `box_blur`, `gaussian_blur`, `sharpen`, `unsharp_mask`, `sobel`, `prewitt`, `laplacian`, `emboss`, `median_filter`, `erode`, `dilate`, `morphology_open`, `morphology_close`, `grayscale`, `invert`, `threshold`, `posterize`, `solarize`, `brightness`, `contrast`, `saturation`, `gamma_correct`, `apply_lut`, `split_channels`, `merge_channels`, `sepia`, `pixelate`, `vignette`, `histogram_equalize`, `clahe`, `canny_edges`, `DitherMode`, `build_median_cut_palette`, `quantize_with_palette`, `quantize_image`, `image_mse`, `image_mae`, `image_psnr`, `image_ssim`, `average_hash`, `difference_hash`.
+- **Transforms (`transforms/*`):** `crop_image`, `crop_with_policy` (`CropBoundsPolicy`), `pad_image`, `pad_with_mode` (`BorderMode`), `flip_horizontal`, `flip_vertical`, `transpose`, `transverse`, `rotate90`/`180`/`270`, `rotate_arbitrary`, `apply_exif_orientation`, `normalize_orientation`, `ResampleFilter`, `ResizeFit`, `ResizeOptions`, `resize_exact`, `resize_image`, `resize_with_options`, `thumbnail`, `AffineMatrix2D`, `affine_transform`, `PerspectiveMatrix3x3`, `perspective_transform`, `SmartCropRegion`, `find_smart_crop`, `smart_crop`, `resize_image16`, `resize_image_f32`, `gaussian_blur_f32`.
+- **Filters & Analysis (`filters/*`):** `convolve`, `box_blur`, `gaussian_blur`, `sharpen`, `unsharp_mask`, `sobel`, `prewitt`, `laplacian`, `emboss`, `median_filter`, `erode`, `dilate`, `morphology_open`, `morphology_close`, `grayscale`, `invert`, `threshold`, `posterize`, `solarize`, `brightness`, `contrast`, `saturation`, `gamma_correct`, `apply_lut`, `split_channels`, `merge_channels`, `sepia`, `pixelate`, `vignette`, `histogram_equalize`, `clahe`, `canny_edges`, `bilateral_filter`, `otsu_threshold_value`, `otsu_threshold`, `ConnectedComponent`, `ConnectedComponentsResult`, `connected_components`, `DitherMode`, `build_median_cut_palette`, `quantize_with_palette`, `quantize_image`, `image_mse`, `image_mae`, `image_psnr`, `image_ssim`, `average_hash`, `difference_hash`.
 - **Composite & Draw (`composite/*`, `draw/*`):** `PorterDuffMode`, `composite_porter_duff`, `BlendMode`, `blend_images`, `Layer`, `composite_layers`, `paste_image`, `apply_mask`, `masked_composite`, `Canvas`, `Point2D`, `draw_line_bresenham`, `draw_line_aa`, `flood_fill`, `draw_rect`, `fill_rect`, `draw_rounded_rect`, `fill_rounded_rect`, `draw_circle`, `fill_circle`, `draw_ellipse`, `fill_ellipse`, `draw_polygon`, `fill_polygon`, `draw_quadratic_bezier`, `draw_cubic_bezier`, `TextAlign`, `TextMetrics`, `measure_text`, `draw_text`, `TtfGlyphBitmap`, `TtfFont`, `parse_ttf_font`, `rasterize_ttf_glyph`, `measure_ttf_text`, `draw_ttf_text`, `build_minimal_test_ttf`, `LineCap`, `LineJoin`, `StrokeStyle`, `GradientStop`, `LinearGradient`, `RadialGradient`, `draw_styled_polyline`, `fill_rect_linear_gradient`, `fill_rect_radial_gradient`, `fill_circle_radial_gradient`.
 
 ---

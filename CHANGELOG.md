@@ -2,6 +2,15 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`0.x` experimental phase gates leading to `1.0.0`).
 
+## [0.9.8] — 2026-12-02 (Phase F14 Portability Matrix: Freestanding, WASM & Platform Verification)
+
+### Added
+
+- `examples/wasm_kernel.nox`: Pure freestanding / WASM image kernel (`ResourceLimits.constrained_wasm()`, resize + Gaussian blur + CRC-32) producing bit-exact `crc=1936478463` across native LLVM, native QBE, and `wasm32-wasi` (`wasmtime 51.0.0`).
+- `tests/platforms/portability_test.nox`: Cross-target test suite covering `ResourceLimits.constrained_wasm()` boundaries (32 MiB decoded budget, 4096×4096 max dimensions, 24 frames), pure in-memory pipeline/HDR/GIF/Zlib/Aura round-trips, and `CodecUnavailableError` + pure-NOX header probing for JPEG/WebP/TIFF; verified on native LLVM, QBE, and `wasm32-wasi` (`wasmtime 51.0.0`).
+- `docs/compatibility.md` & `docs/nox-limitations.md`: Honest platform matrix (`noxc 2.2.145`, `wasmtime 51.0.0`) covering 55 `--profile freestanding` modules, `wasm32-wasi`, `wasm32-freestanding` (`core/image.nox` 36 KiB subset vs `libm` `pow` boundary), CI-configured Linux/Windows targets, and unverified mobile targets.
+- `.github/workflows/ci.yml` & `.github/workflows/release.yml`: Added `wasm32-wasi` and `wasm32-freestanding` build verification steps.
+
 ## [0.9.6] — 2026-12-01 (Phase F13 `prism` CLI & NOX Ecosystem Adapters)
 
 ### Added

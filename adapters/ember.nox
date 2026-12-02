@@ -74,7 +74,7 @@ def execute_ember_job(job: EmberImageJob, lim: ResourceLimits, overwrite: bool) 
         eopt.overwrite = overwrite
         eopt.atomic_write = True
         save_image_as(img, out_path, job.output_format, eopt)
-        idem: str = compute_ember_idempotency_key(img.raw_bytes(), job.spec_tag + ":" + job.output_format, "0.9.6")
+        idem: str = compute_ember_idempotency_key(img.raw_bytes(), job.spec_tag + ":" + job.output_format, "0.9.8")
         return EmberJobResult(job.job_id, True, idem, out_path, "")
     except PrismError as err:
         return EmberJobResult(job.job_id, False, "", "", err.message)

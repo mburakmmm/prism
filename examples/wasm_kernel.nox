@@ -1,0 +1,26 @@
+from codecs.deflate import crc32_bytes
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits
+from core.pixel import Pixel, PixelFormat
+from filters.gaussian import gaussian_blur
+from transforms.border import BorderMode
+from transforms.resize import ResizeOptions, resize_with_options
+
+lim: ResourceLimits = ResourceLimits.constrained_wasm()
+mut: MutableImage = MutableImage.create(16, 16, PixelFormat.RGBA8, Pixel.transparent(), lim)
+y: int = 0
+while y < 16:
+    x: int = 0
+    while x < 16:
+        r: int = x * 17 + y * 5 & 255
+        g: int = y * 19 + 30 & 255
+        b: int = (x ^ y) * 16 & 255
+        mut.set_pixel(x, y, Pixel.rgba(r, g, b, 255))
+        x += 1
+    y += 1
+
+src: Image = mut.to_image()
+resized: Image = resize_with_options(src, 8, 8, ResizeOptions.default())
+blurred: Image = gaussian_blur(resized, 1.0, 0, BorderMode.CLAMP)
+crc: int = crc32_bytes(blurred.raw_bytes())
+print("wasm-kernel-ok " + str(blurred.width()) + "x" + str(blurred.height()) + " crc=" + str(crc))

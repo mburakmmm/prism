@@ -534,14 +534,14 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 **Hedef:** Platform başına kanıtlanmış gerçek yetenek matrisi.
 
 #### F14.1 — Freestanding ve WASM Doğrulaması (`tests/platforms/portability_test.nox`, `docs/compatibility.md`)
-- [ ] `--profile freestanding` ile saf çekirdek modüllerinin (`core/errors.nox`, `core/limits.nox`, `core/pixel.nox`, `core/color.nox`, `core/storage.nox`, `core/image.nox`, `transforms/*`, `filters/*`) dosya sistemi veya OS çağrısı olmadan type-check ve derleme doğrulaması.
-- [ ] `ResourceLimits.constrained_wasm()` (32 MiB decoded budget, 4096x4096 max boyut) profili ve bellek sınır testleri.
-- [ ] Native codec bulunmayan hedeflerde `CodecUnavailableError` davranışının doğrulanması.
-- [ ] `docs/compatibility.md` içinde macOS arm64/x64, Linux x64/arm64, Windows x64, `wasm32-wasi`, `wasm32-freestanding` ve Android/iOS durumlarının dürüst (`VERIFIED` vs `NOT VERIFIED`) kaydı.
+- [x] `--profile freestanding` ile saf çekirdek modüllerinin (`core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `codecs/{deflate,sniff,registry,gif,*_adapter}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox` — toplam 55 modül) dosya sistemi veya OS çağrısı olmadan type-check doğrulaması.
+- [x] `ResourceLimits.constrained_wasm()` (32 MiB decoded budget, 4096x4096 max boyut) profili ve bellek sınır testleri (`tests/platforms/portability_test.nox`).
+- [x] Native codec bulunmayan hedeflerde `CodecUnavailableError` davranışının doğrulanması (`tests/platforms/portability_test.nox`).
+- [x] `docs/compatibility.md` içinde macOS arm64/x64, Linux x64/arm64, Windows x64, `wasm32-wasi`, `wasm32-freestanding` ve Android/iOS durumlarının dürüst (`VERIFIED` vs `NOT VERIFIED`) kaydı.
 
 #### Faz F14 (`v0.9.8`) Çıkış Kapısı
-- [ ] Doğrulanan her hedefte gerçek smoke/fixture testi geçiyor.
-- [ ] `docs/compatibility.md` gerçek derleyici çıktılarını yansıtıyor.
+- [x] Doğrulanan her hedefte gerçek smoke/fixture testi geçiyor (`wasmtime 51.0.0` üzerinde `examples/wasm_kernel.nox` -> `crc=1936478463` ve `portability_test-ok`).
+- [x] `docs/compatibility.md` gerçek derleyici çıktılarını yansıtıyor.
 
 ---
 
@@ -972,4 +972,31 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   for f in examples/*.nox; do noxc run "$f"; done
   => 11/11 examples compiled and passed
+  ```
+
+### Faz F14 (`v0.9.8`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), `wasmtime 51.0.0`, macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check --profile freestanding (55 pure modules)
+  => FREESTANDING_COUNT=55, 0 type errors
+
+  noxc build --target wasm32-freestanding -o /tmp/prism_core_fs.wasm core/image.nox
+  => 36K standalone .wasm
+
+  noxc build --target wasm32-wasi -o /tmp/prism_wasm_kernel_wasi.wasm examples/wasm_kernel.nox && wasmtime /tmp/prism_wasm_kernel_wasi.wasm
+  => wasm-kernel-ok 8x8 crc=1936478463 (bit-exact with native LLVM & QBE)
+
+  noxc build --target wasm32-wasi -o /tmp/prism_portability_wasi.wasm tests/platforms/portability_test.nox && wasmtime /tmp/prism_portability_wasi.wasm
+  => portability_test-ok
+
+  noxc test
+  => 17 passed, 0 failed (17 total)
+
+  noxc test --backend qbe
+  => 17 passed, 0 failed (17 total)
+
+  for f in examples/*.nox; do noxc run "$f"; done
+  => 12/12 examples compiled and passed
   ```

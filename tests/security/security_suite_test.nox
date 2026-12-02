@@ -1,0 +1,308 @@
+import nox.bytes
+import nox.fs
+import nox.os
+import nox.path
+import nox.test
+from nox.binary import BinaryWriter
+from nox.buffer import Buffer
+from prism import DecodeOptions, DimensionError, EncodeOptions, ExifSummary, HttpFetchPolicy, Image, ImageIOError, ImageInfo, ImageMetadata, Pixel, PrismError, ResourceLimitError, ResourceLimits, checked_add, checked_mul, checked_stride, checked_sub, crc32_span, decode_bmp, decode_bytes, decode_gif, decode_pgm, decode_png, decode_ppm, encode_bmp, encode_gif, encode_png, encode_ppm, new_image, open_image_confined, parse_exif_buffer, probe_bytes, save_image_confined, save_upload_confined, strip_private_metadata_from_image_meta, validate_remote_image_url, zlib_compress, zlib_decompress
+
+def test_checked_arithmetic_and_limits() -> None:
+    mul_ov: bool = False
+    try:
+        r1: int = checked_mul(10000000000, 10000000000)
+    except ResourceLimitError:
+        mul_ov = True
+    nox.test.assert_true(mul_ov, "checked_mul rejects 64-bit overflow")
+
+    add_ov: bool = False
+    try:
+        r2: int = checked_add(9223372036854775807, 1)
+    except ResourceLimitError:
+        add_ov = True
+    nox.test.assert_true(add_ov, "checked_add rejects INT64_MAX+1")
+
+    sub_uf: bool = False
+    try:
+        r3: int = checked_sub(0, 1)
+    except DimensionError:
+        sub_uf = True
+    nox.test.assert_true(sub_uf, "checked_sub rejects underflow")
+
+    stride_ov: bool = False
+    try:
+        r4: int = checked_stride(1000000000000000000, 16, 0)
+    except ResourceLimitError:
+        stride_ov = True
+    nox.test.assert_true(stride_ov, "checked_stride rejects overflow")
+
+    lim: ResourceLimits = ResourceLimits.default()
+    dim_bomb: bool = False
+    try:
+        r5: int = lim.validate_dimensions(65536, 65536, 4)
+    except ResourceLimitError:
+        dim_bomb = True
+    nox.test.assert_true(dim_bomb, "validate_dimensions rejects 65536x65536")
+
+def _make_png_chunk(ctype: str, payload: list[int]) -> list[int]:
+    plen: int = len(payload)
+    buf: Buffer = Buffer(12 + plen)
+    w: BinaryWriter = BinaryWriter(buf)
+    w.write_u32_be(u32(plen))
+    tb: Buffer = nox.bytes.from_str(ctype)
+    w.write_u8(tb.get(0))
+    w.write_u8(tb.get(1))
+    w.write_u8(tb.get(2))
+    w.write_u8(tb.get(3))
+    i: int = 0
+    while i < plen:
+        w.write_u8(u8(payload[i]))
+        i += 1
+    crc: int = crc32_span(buf, 4, 4 + plen)
+    w.write_u32_be(u32(crc))
+    return nox.bytes.to_list(buf)
+
+def _append_list(dst: list[int], src: list[int]) -> None:
+    i: int = 0
+    while i < len(src):
+        dst.append(src[i])
+        i += 1
+
+def test_decoder_bombs_and_malformed() -> None:
+    dopt: DecodeOptions = DecodeOptions.default()
+    dopt.limits = ResourceLimits.strict_server()
+
+    # 1. PPM / PGM bombs & malformed
+    ppm_cases: list[str] = ["P6\n999999 999999\n255\n", "P6\n0 10\n255\n", "P6\n2 2\n0\n", "P6\n2 2\n65535\n", "P6\n2 2\n255\nABC"]
+    i: int = 0
+    while i < len(ppm_cases):
+        rejected: bool = False
+        try:
+            im: Image = decode_ppm(nox.bytes.from_str(ppm_cases[i]), dopt)
+        except PrismError:
+            rejected = True
+        nox.test.assert_true(rejected, "PPM malformed/bomb rejected #" + str(i))
+        i += 1
+
+    pgm_bad: bool = False
+    try:
+        im_g: Image = decode_pgm(nox.bytes.from_str("P5\n999999 999999\n255\n"), dopt)
+    except PrismError:
+        pgm_bad = True
+    nox.test.assert_true(pgm_bad, "PGM dimension bomb rejected")
+
+    # 2. BMP dimension bomb & truncated header
+    bmp_bomb: Buffer = Buffer(54)
+    bw_bmp: BinaryWriter = BinaryWriter(bmp_bomb)
+    bw_bmp.write_u8(u8(66))
+    bw_bmp.write_u8(u8(77))
+    bw_bmp.write_u32_le(u32(54))
+    bw_bmp.write_u32_le(u32(0))
+    bw_bmp.write_u32_le(u32(54))
+    bw_bmp.write_u32_le(u32(40))
+    bw_bmp.write_u32_le(u32(65535))
+    bw_bmp.write_u32_le(u32(65535))
+    bw_bmp.write_u16_le(u16(1))
+    bw_bmp.write_u16_le(u16(24))
+    bmp_rej: bool = False
+    try:
+        im_b: Image = decode_bmp(bmp_bomb, dopt)
+    except PrismError:
+        bmp_rej = True
+    nox.test.assert_true(bmp_rej, "BMP dimension bomb rejected")
+
+    # 3. PNG IHDR bomb, bad CRC, invalid filter byte, Zlib decompression bomb
+    png_bomb_out: list[int] = [137, 80, 78, 71, 13, 10, 26, 10]
+    ihdr_bomb: list[int] = [0, 0, 128, 0, 0, 0, 128, 0, 8, 6, 0, 0, 0]
+    _append_list(png_bomb_out, _make_png_chunk("IHDR", ihdr_bomb))
+    _append_list(png_bomb_out, _make_png_chunk("IEND", []))
+    png_bomb_rej: bool = False
+    try:
+        im_p: Image = decode_png(nox.bytes.from_list(png_bomb_out), dopt)
+    except PrismError:
+        png_bomb_rej = True
+    nox.test.assert_true(png_bomb_rej, "PNG 32768x32768 IHDR bomb rejected")
+
+    # Corrupt PNG CRC
+    sample: Image = new_image(4, 4, Pixel.rgba(10, 20, 30, 255))
+    valid_png: Buffer = encode_png(sample, EncodeOptions.default())
+    bad_crc_list: list[int] = nox.bytes.to_list(valid_png)
+    bad_crc_list[29] = bad_crc_list[29] ^ 255
+    crc_rej: bool = False
+    try:
+        im_crc: Image = decode_png(nox.bytes.from_list(bad_crc_list), dopt)
+    except PrismError:
+        crc_rej = True
+    nox.test.assert_true(crc_rej, "PNG bad CRC rejected")
+
+    # Zlib decompression bomb: 64 KiB payload capped at 1024 bytes
+    big_zeros: Buffer = Buffer(65536)
+    z_bomb: Buffer = zlib_compress(big_zeros)
+    zb_rej: bool = False
+    try:
+        uz: Buffer = zlib_decompress(z_bomb, 1024)
+    except ResourceLimitError:
+        zb_rej = True
+    nox.test.assert_true(zb_rej, "Zlib decompression bomb rejected by max_output_bytes")
+
+    # 4. GIF logical screen bomb
+    gif_bomb: Buffer = Buffer(13)
+    bw_g: BinaryWriter = BinaryWriter(gif_bomb)
+    bw_g.write_u8(u8(71))
+    bw_g.write_u8(u8(73))
+    bw_g.write_u8(u8(70))
+    bw_g.write_u8(u8(56))
+    bw_g.write_u8(u8(57))
+    bw_g.write_u8(u8(97))
+    bw_g.write_u16_le(u16(30000))
+    bw_g.write_u16_le(u16(30000))
+    bw_g.write_u8(u8(0))
+    bw_g.write_u8(u8(0))
+    bw_g.write_u8(u8(0))
+    gif_rej: bool = False
+    try:
+        im_gif: Image = decode_gif(gif_bomb, dopt)
+    except PrismError:
+        gif_rej = True
+    nox.test.assert_true(gif_rej, "GIF 30000x30000 screen bomb rejected")
+
+def test_exif_cyclic_ifd_and_metadata_security() -> None:
+    lim: ResourceLimits = ResourceLimits.strict_server()
+    # Cyclic TIFF/EXIF: IFD0 at offset 8, 1 entry, next_ifd_offset = 8 (self-loop!)
+    exif_buf: Buffer = Buffer(26)
+    bw: BinaryWriter = BinaryWriter(exif_buf)
+    bw.write_u8(u8(77))
+    bw.write_u8(u8(77))
+    bw.write_u16_be(u16(42))
+    bw.write_u32_be(u32(8))
+    bw.write_u16_be(u16(1))
+    bw.write_u16_be(u16(274))
+    bw.write_u16_be(u16(3))
+    bw.write_u32_be(u32(1))
+    bw.write_u16_be(u16(1))
+    bw.write_u16_be(u16(0))
+    bw.write_u32_be(u32(8))
+
+    cyclic_rej: bool = False
+    try:
+        ex_sum: ExifSummary = parse_exif_buffer(exif_buf, lim)
+    except PrismError:
+        cyclic_rej = True
+    nox.test.assert_true(cyclic_rej, "EXIF cyclic IFD pointer rejected cleanly")
+
+    # Oversized metadata buffer
+    tight_lim: ResourceLimits = ResourceLimits.constrained_wasm()
+    tight_lim.max_metadata_bytes = 16
+    oversize_rej: bool = False
+    try:
+        ex_over: ExifSummary = parse_exif_buffer(Buffer(64), tight_lim)
+    except ResourceLimitError:
+        oversize_rej = True
+    nox.test.assert_true(oversize_rej, "oversized EXIF metadata rejected")
+
+    # Privacy scrub
+    dirty_meta: ImageMetadata = ImageMetadata(6, True, 128, False, "GPS:37.77,-122.41;Serial:XYZ")
+    dirty_meta.has_gps_data = True
+    dirty_meta.has_private_tags = True
+    clean_meta: ImageMetadata = strip_private_metadata_from_image_meta(dirty_meta)
+    nox.test.assert_eq_int(clean_meta.orientation, 6, "scrub preserves orientation")
+    nox.test.assert_true(clean_meta.exif_stripped, "scrub sets exif_stripped")
+    nox.test.assert_true(not clean_meta.has_gps_data, "scrub clears has_gps_data")
+    nox.test.assert_true(not clean_meta.has_private_tags, "scrub clears has_private_tags")
+    nox.test.assert_eq_str(clean_meta.comment, "", "scrub clears comment")
+
+def test_ssrf_and_path_traversal() -> None:
+    pol: HttpFetchPolicy = HttpFetchPolicy.with_allowlist(["cdn.example.com", "localhost", "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "::1", "foo.internal"])
+    bad_urls: list[str] = ["http://cdn.example.com/a.png", "file:///etc/passwd", "ftp://cdn.example.com/a.png", "https://user:pass@cdn.example.com/a.png", "https://127.0.0.1/a.png", "https://10.0.0.1/a.png", "https://172.16.0.1/a.png", "https://192.168.1.1/a.png", "https://169.254.169.254/latest/meta-data/", "https://[::1]/a.png", "https://localhost/a.png", "https://foo.internal/a.png"]
+    i: int = 0
+    while i < len(bad_urls):
+        blocked: bool = False
+        try:
+            u: str = validate_remote_image_url(bad_urls[i], pol)
+        except ImageIOError:
+            blocked = True
+        nox.test.assert_true(blocked, "SSRF URL blocked: " + bad_urls[i])
+        i += 1
+
+    root: str = nox.path.safe_join(nox.os.current_dir(), "tests/fixtures")
+    img: Image = new_image(2, 2, Pixel.black())
+    trav_paths: list[str] = ["../etc/passwd", "../../escape.png", "/etc/passwd"]
+    j: int = 0
+    while j < len(trav_paths):
+        b_open: bool = False
+        try:
+            im1: Image = open_image_confined(root, trav_paths[j], DecodeOptions.default())
+        except ImageIOError:
+            b_open = True
+        nox.test.assert_true(b_open, "open_image_confined blocks: " + trav_paths[j])
+
+        b_save: bool = False
+        try:
+            save_image_confined(img, root, trav_paths[j], EncodeOptions.default())
+        except ImageIOError:
+            b_save = True
+        nox.test.assert_true(b_save, "save_image_confined blocks: " + trav_paths[j])
+
+        b_nyx: bool = False
+        try:
+            p_nyx: str = save_upload_confined(img, root, trav_paths[j], EncodeOptions.default())
+        except ImageIOError:
+            b_nyx = True
+        nox.test.assert_true(b_nyx, "save_upload_confined blocks: " + trav_paths[j])
+        j += 1
+
+def test_mutation_fuzz_2000() -> None:
+    dopt: DecodeOptions = DecodeOptions.default()
+    dopt.limits = ResourceLimits.strict_server()
+    sample: Image = new_image(4, 4, Pixel.rgba(100, 150, 200, 255))
+
+    corpus: list[list[int]] = [nox.bytes.to_list(encode_png(sample, EncodeOptions.default())), nox.bytes.to_list(encode_gif(sample, EncodeOptions.default())), nox.bytes.to_list(encode_bmp(sample, EncodeOptions.default())), nox.bytes.to_list(encode_ppm(sample, EncodeOptions.default()))]
+
+    seed: int = 133742
+    iters: int = 0
+    while iters < 2000:
+        seed = seed * 1103515245 + 12345 & 2147483647
+        base: list[int] = corpus[seed % len(corpus)]
+        blen: int = len(base)
+        seed = seed * 1103515245 + 12345 & 2147483647
+        mode: int = seed % 3
+
+        mut: list[int] = []
+        if mode == 0:
+            # Truncate to random prefix
+            cut: int = (seed >> 8) % blen
+            k: int = 0
+            while k < cut:
+                mut.append(base[k])
+                k += 1
+        else:
+            # Copy and mutate 1-3 bytes
+            k2: int = 0
+            while k2 < blen:
+                mut.append(base[k2])
+                k2 += 1
+            pos: int = (seed >> 4) % blen
+            mut[pos] = mut[pos] ^ seed >> 12 & 255
+            if mode == 2 and blen > 8:
+                pos2: int = (seed >> 9) % blen
+                mut[pos2] = seed >> 16 & 255
+
+        mbuf: Buffer = nox.bytes.from_list(mut)
+        try:
+            info: ImageInfo = probe_bytes(mbuf, dopt)
+        except PrismError:
+            pass
+        try:
+            dec: Image = decode_bytes(mbuf, dopt)
+        except PrismError:
+            pass
+        iters += 1
+
+    nox.test.assert_eq_int(iters, 2000, "2000 mutation fuzz iterations completed")
+
+test_checked_arithmetic_and_limits()
+test_decoder_bombs_and_malformed()
+test_exif_cyclic_ifd_and_metadata_security()
+test_ssrf_and_path_traversal()
+test_mutation_fuzz_2000()
+print("security_suite_test-ok: all decoders, EXIF, SSRF, traversal & 2000 mutations passed")

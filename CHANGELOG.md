@@ -2,6 +2,13 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`0.x` experimental phase gates leading to `1.0.0`).
 
+## [0.9.9] — 2026-12-02 (Phase F15 Security Audit, Corpus Fuzzing, Real Machine Benchmarks & RC)
+
+### Added
+
+- `tests/security/security_suite_test.nox`: Adversarial security & mutation suite covering 64-bit checked arithmetic overflows, dimension/decompression bombs across PPM/PGM/BMP/PNG/Zlib/GIF, cyclic EXIF IFD loop termination, private metadata scrubbing, SSRF URL/IP blocking, path traversal confinement, and 2,000 deterministic mutation fuzz iterations.
+- `benchmarks/scripts/run_benchmarks.nox`, `benchmarks/README.md`, `benchmarks/perf_baseline.json`, & `docs/performance.md`: Reproducible encode/decode, resize, separable Gaussian blur, multi-layer compositing, and parallel batch throughput benchmarks measured on macOS arm64 (`noxc 2.2.145`, LLVM & QBE).
+
 ## [0.9.8] — 2026-12-02 (Phase F14 Portability Matrix: Freestanding, WASM & Platform Verification)
 
 ### Added

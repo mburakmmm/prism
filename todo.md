@@ -550,12 +550,12 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 **Hedef:** Üretim öncesi güvenlik, fuzzing, performans ölçümü ve RC sertleştirmesi.
 
 #### F15.1 — Güvenlik, Fuzz ve Benchmark Paketi (`tests/security/security_suite_test.nox`, `benchmarks/`)
-- [ ] Tüm decoder'lar (PPM/PGM/BMP/PNG/GIF) ve metadata parser'ları (EXIF/ICC) için bozuk girdi, integer overflow, decompression bomb, cyclic IFD, SSRF ve path traversal güvenlik test paketi.
-- [ ] Tekrarlanabilir benchmark script'leri (`benchmarks/scripts/run_benchmarks.nox`) ve `benchmarks/perf_baseline.json` / `docs/performance.md` içinde gerçek makine (`macOS arm64`, `noxc 2.2.38`, LLVM & QBE) ölçümleri (decode, encode, resize, Gaussian blur, composite, batch throughput).
+- [x] Tüm decoder'lar (PPM/PGM/BMP/PNG/GIF) ve metadata parser'ları (EXIF/ICC) için bozuk girdi, integer overflow, decompression bomb, cyclic IFD, SSRF ve path traversal güvenlik test paketi (`tests/security/security_suite_test.nox`, 2000 mutasyon dahil).
+- [x] Tekrarlanabilir benchmark script'leri (`benchmarks/scripts/run_benchmarks.nox`) ve `benchmarks/perf_baseline.json` / `docs/performance.md` içinde gerçek makine (`macOS arm64`, `noxc 2.2.145`, LLVM & QBE) ölçümleri (decode, encode, resize, Gaussian blur, composite, batch throughput).
 
 #### Faz F15 (`v0.9.9`) Çıkış Kapısı
-- [ ] Açık high/critical güvenlik açığı yok; tüm negatif ve fuzz testleri yeşil.
-- [ ] Gerçek ölçümlere dayalı benchmark raporu `docs/performance.md` içinde kayıtlı.
+- [x] Açık high/critical güvenlik açığı yok; tüm negatif ve fuzz testleri yeşil (18/18 test suite).
+- [x] Gerçek ölçümlere dayalı benchmark raporu `docs/performance.md` içinde kayıtlı.
 
 ---
 
@@ -999,4 +999,24 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   for f in examples/*.nox; do noxc run "$f"; done
   => 12/12 examples compiled and passed
+  ```
+
+### Faz F15 (`v0.9.9`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  => 0 type errors
+
+  noxc test
+  => 18 passed, 0 failed (18 total, including security_suite_test-ok)
+
+  noxc test --backend qbe
+  => 18 passed, 0 failed (18 total, including security_suite_test-ok)
+
+  noxc run benchmarks/scripts/run_benchmarks.nox
+  noxc run --backend qbe benchmarks/scripts/run_benchmarks.nox
+  => 11/11 scenarios measured (benchmarks-ok) on both LLVM and QBE
   ```

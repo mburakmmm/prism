@@ -1,37 +1,90 @@
 {
-  "schema_version": 1,
-  "recorded_at": "2026-11-21",
-  "phase": "F0-F6 (v0.6.0)",
+  "schema_version": 2,
+  "recorded_at": "2026-12-02",
+  "phase": "F15 (v0.9.9 RC)",
   "environment": {
     "os": "macOS arm64 (Apple Silicon)",
-    "compiler": "noxc 2.2.38",
-    "backends_verified": ["llvm", "qbe"]
+    "compiler": "noxc 2.2.145",
+    "backends_verified": ["llvm", "qbe"],
+    "benchmark_script": "benchmarks/scripts/run_benchmarks.nox"
   },
-  "baselines": [
+  "results": [
     {
-      "scenario": "allocate_fill_64x64_rgba8_and_encode_decode_ppm",
-      "dimensions": "64x64",
-      "pixel_format": "RGBA8 -> PPM P6 RGB8",
-      "bytes_encoded": 12301,
-      "status": "verified",
-      "notes": "Baseline vertical slice from examples/create_checkerboard.nox"
+      "scenario": "ppm_encode_128x128",
+      "dimensions": "128x128",
+      "iterations": 8,
+      "llvm": { "p50_us": 1270, "mean_us": 1293, "ops_sec": 787 },
+      "qbe": { "p50_us": 1367, "mean_us": 1379, "ops_sec": 731 }
     },
     {
-      "scenario": "random_1000_small_images_construct_crop_view",
-      "iterations": 1000,
-      "dimensions": "1x1..16x16",
-      "pixel_formats": ["RGBA8", "RGB8", "GRAY8"],
-      "status": "verified",
-      "notes": "Deterministic property suite in tests/unit/core_pixel_test.nox"
+      "scenario": "ppm_decode_128x128",
+      "dimensions": "128x128",
+      "iterations": 8,
+      "llvm": { "p50_us": 299, "mean_us": 302, "ops_sec": 3344 },
+      "qbe": { "p50_us": 372, "mean_us": 371, "ops_sec": 2688 }
     },
     {
-      "scenario": "separable_gaussian_blur_sobel_unsharp_mask_48x48_rgba8",
-      "dimensions": "48x48",
-      "pixel_format": "RGBA8",
-      "operations": ["gaussian_blur(sigma=1.2, r=2)", "unsharp_mask(sigma=1.0, amount=0.8)", "sobel", "median_filter(r=1)", "image_psnr", "image_ssim"],
-      "psnr_blurred_db": 29.0,
-      "status": "verified",
-      "notes": "Verified on LLVM and QBE via examples/filters.nox and tests/unit/filters_test.nox"
+      "scenario": "png_encode_128x128",
+      "dimensions": "128x128",
+      "iterations": 5,
+      "llvm": { "p50_us": 3369, "mean_us": 3320, "ops_sec": 296 },
+      "qbe": { "p50_us": 4096, "mean_us": 4204, "ops_sec": 244 }
+    },
+    {
+      "scenario": "png_decode_128x128",
+      "dimensions": "128x128",
+      "iterations": 5,
+      "llvm": { "p50_us": 7550, "mean_us": 7354, "ops_sec": 132 },
+      "qbe": { "p50_us": 8170, "mean_us": 8198, "ops_sec": 122 }
+    },
+    {
+      "scenario": "gif_encode_128x128",
+      "dimensions": "128x128",
+      "iterations": 5,
+      "llvm": { "p50_us": 2659, "mean_us": 2666, "ops_sec": 376 },
+      "qbe": { "p50_us": 2746, "mean_us": 2743, "ops_sec": 364 }
+    },
+    {
+      "scenario": "gif_decode_128x128",
+      "dimensions": "128x128",
+      "iterations": 5,
+      "llvm": { "p50_us": 5666, "mean_us": 5714, "ops_sec": 176 },
+      "qbe": { "p50_us": 5711, "mean_us": 5724, "ops_sec": 175 }
+    },
+    {
+      "scenario": "resize_bilinear_128_to_64",
+      "dimensions": "128x128 -> 64x64",
+      "iterations": 5,
+      "llvm": { "p50_us": 2109, "mean_us": 2114, "ops_sec": 474 },
+      "qbe": { "p50_us": 2270, "mean_us": 2362, "ops_sec": 440 }
+    },
+    {
+      "scenario": "resize_lanczos3_128_to_64",
+      "dimensions": "128x128 -> 64x64",
+      "iterations": 5,
+      "llvm": { "p50_us": 15453, "mean_us": 15459, "ops_sec": 64 },
+      "qbe": { "p50_us": 17205, "mean_us": 17229, "ops_sec": 58 }
+    },
+    {
+      "scenario": "gaussian_blur_128x128_r2",
+      "dimensions": "128x128",
+      "iterations": 5,
+      "llvm": { "p50_us": 17755, "mean_us": 17717, "ops_sec": 56 },
+      "qbe": { "p50_us": 19015, "mean_us": 18933, "ops_sec": 52 }
+    },
+    {
+      "scenario": "composite_layers_128x128_4layers",
+      "dimensions": "128x128 (4 x 64x64 layers)",
+      "iterations": 5,
+      "llvm": { "p50_us": 19586, "mean_us": 19492, "ops_sec": 51 },
+      "qbe": { "p50_us": 20573, "mean_us": 20693, "ops_sec": 48 }
+    },
+    {
+      "scenario": "batch_8x64x64_process",
+      "dimensions": "8 x 64x64",
+      "iterations": 5,
+      "llvm": { "p50_us": 21941, "mean_us": 22039, "ops_sec": 45 },
+      "qbe": { "p50_us": 26668, "mean_us": 27235, "ops_sec": 37 }
     }
   ]
 }

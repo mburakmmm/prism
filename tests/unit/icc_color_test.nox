@@ -1,0 +1,165 @@
+import nox.bytes
+import nox.mathx
+import nox.test
+from nox.buffer import Buffer
+from prism import (
+    ColorProfileError,
+    ColorSpace,
+    IccProfile,
+    IccTrc,
+    Image,
+    ImageMetadata,
+    Mat3x3,
+    Pixel,
+    ResourceLimitError,
+    ResourceLimits,
+    bradford_adapt_matrix,
+    build_minimal_icc_profile,
+    cmyk_pixel_to_rgb,
+    convert_cmyk_buffer_to_image,
+    convert_color_space,
+    convert_image_icc,
+    new_image,
+    parse_icc_profile,
+    transform_rgb_f32_icc
+)
+
+
+def test_bradford_and_wide_gamut_conversions() -> None:
+    d65: list[float] = [0.95047, 1.0, 1.08883]
+    d50: list[float] = [0.96422, 1.0, 0.82521]
+    m_adapt: Mat3x3 = bradford_adapt_matrix(d65, d50)
+    mapped: list[float] = m_adapt.mul_vec(d65[0], d65[1], d65[2])
+    nox.test.assert_true(nox.mathx.abs(mapped[0] - d50[0]) < 0.001, "bradford D65->D50 X")
+    nox.test.assert_true(nox.mathx.abs(mapped[1] - d50[1]) < 0.001, "bradford D65->D50 Y")
+    nox.test.assert_true(nox.mathx.abs(mapped[2] - d50[2]) < 0.001, "bradford D65->D50 Z")
+
+    # sRGB pure red (255, 0, 0) -> DisplayP3 (~234, ~51, ~35)
+    red_srgb: Image = new_image(2, 2, Pixel.rgba(255, 0, 0, 200))
+    red_p3: Image = convert_color_space(red_srgb, ColorSpace.DISPLAY_P3)
+    p3_px: Pixel = red_p3.get_pixel(0, 0)
+    nox.test.assert_true(p3_px.r >= 231 and p3_px.r <= 237, "sRGB red -> DisplayP3 r ~234")
+    nox.test.assert_true(p3_px.g >= 48 and p3_px.g <= 55, "sRGB red -> DisplayP3 g ~51")
+    nox.test.assert_true(p3_px.b >= 31 and p3_px.b <= 39, "sRGB red -> DisplayP3 b ~35")
+    nox.test.assert_eq_int(p3_px.a, 200, "alpha preserved")
+
+    # Round-trips for DisplayP3, AdobeRGB, Rec2020
+    mid: Image = new_image(2, 2, Pixel.rgba(90, 160, 210, 255))
+    spaces: list[ColorSpace] = [ColorSpace.DISPLAY_P3, ColorSpace.ADOBE_RGB, ColorSpace.REC2020]
+    i: int = 0
+    while i < len(spaces):
+        wg: Image = convert_color_space(mid, spaces[i])
+        back: Image = convert_color_space(wg, ColorSpace.SRGB)
+        bpx: Pixel = back.get_pixel(0, 0)
+        nox.test.assert_true(abs(bpx.r - 90) <= 2, "round-trip R for " + spaces[i].name())
+        nox.test.assert_true(abs(bpx.g - 160) <= 2, "round-trip G for " + spaces[i].name())
+        nox.test.assert_true(abs(bpx.b - 210) <= 2, "round-trip B for " + spaces[i].name())
+        i += 1
+
+
+def test_icc_binary_serialize_parse_and_embedded() -> None:
+    lim: ResourceLimits = ResourceLimits.default()
+    profs: list[IccProfile] = [
+        IccProfile.srgb(),
+        IccProfile.display_p3(),
+        IccProfile.adobe_rgb(),
+        IccProfile.rec2020()
+    ]
+    i: int = 0
+    while i < len(profs):
+        raw: Buffer = build_minimal_icc_profile(profs[i])
+        parsed: IccProfile = parse_icc_profile(raw, lim)
+        res: list[float] = transform_rgb_f32_icc(0.4, 0.7, 0.25, profs[i], parsed)
+        nox.test.assert_true(nox.mathx.abs(res[0] - 0.4) < 0.005, "ICC serialize/parse identity R #" + str(i))
+        nox.test.assert_true(nox.mathx.abs(res[1] - 0.7) < 0.005, "ICC serialize/parse identity G #" + str(i))
+        nox.test.assert_true(nox.mathx.abs(res[2] - 0.25) < 0.005, "ICC serialize/parse identity B #" + str(i))
+        i += 1
+
+    # Embedded ColorSpace.ICC_PROFILE image -> ColorSpace.SRGB
+    p3_icc: Buffer = build_minimal_icc_profile(IccProfile.display_p3())
+    emb_img: Image = convert_color_space(new_image(2, 2, Pixel.rgba(255, 0, 0, 255)), ColorSpace.DISPLAY_P3)
+    emb_img.color_space = ColorSpace.ICC_PROFILE
+    emb_img.metadata = ImageMetadata(1, True, p3_icc.len(), True, "")
+    emb_img.metadata.set_icc_profile(p3_icc, lim)
+    srgb_out: Image = convert_color_space(emb_img, ColorSpace.SRGB)
+    opx: Pixel = srgb_out.get_pixel(0, 0)
+    nox.test.assert_true(opx.r >= 252 and opx.g <= 4 and opx.b <= 4, "embedded DisplayP3 ICC converts back to sRGB red")
+
+
+def test_trc_curves_and_cmyk() -> None:
+    # LUT curv round-trip
+    lut_trc: IccTrc = IccTrc.lut([0.0, 0.1, 0.4, 0.9, 1.0])
+    y_val: float = lut_trc.eval_to_linear(0.5)
+    x_back: float = lut_trc.eval_from_linear(y_val)
+    nox.test.assert_true(nox.mathx.abs(x_back - 0.5) < 0.001, "curv LUT inverse")
+
+    # CMYK conversions
+    white_px: Pixel = cmyk_pixel_to_rgb(0, 0, 0, 0)
+    nox.test.assert_eq_int(white_px.r, 255, "CMYK (0,0,0,0) -> R=255")
+    black_px: Pixel = cmyk_pixel_to_rgb(0, 0, 0, 255)
+    nox.test.assert_eq_int(black_px.r, 0, "CMYK K=255 -> R=0")
+    cyan_px: Pixel = cmyk_pixel_to_rgb(255, 0, 0, 0)
+    nox.test.assert_true(cyan_px.r == 0 and cyan_px.g == 255 and cyan_px.b == 255, "CMYK C=255 -> cyan")
+
+    cbuf: Buffer = Buffer(8)
+    cbuf.set(0, u8(0))
+    cbuf.set(1, u8(255))
+    cbuf.set(2, u8(255))
+    cbuf.set(3, u8(0))
+    cbuf.set(4, u8(0))
+    cbuf.set(5, u8(0))
+    cbuf.set(6, u8(0))
+    cbuf.set(7, u8(255))
+    cimg: Image = convert_cmyk_buffer_to_image(2, 1, cbuf, ResourceLimits.default())
+    nox.test.assert_eq_int(cimg.get_pixel(0, 0).r, 255, "CMYK buffer pixel 0 red")
+    nox.test.assert_eq_int(cimg.get_pixel(1, 0).r, 0, "CMYK buffer pixel 1 black")
+
+
+def test_icc_adversarial_mutations_1000() -> None:
+    lim: ResourceLimits = ResourceLimits.strict_server()
+    base_bytes: list[int] = nox.bytes.to_list(build_minimal_icc_profile(IccProfile.srgb()))
+    blen: int = len(base_bytes)
+
+    # Reject short/bad-sig/singular
+    bad_short: bool = False
+    try:
+        p0: IccProfile = parse_icc_profile(Buffer(64), lim)
+    except ColorProfileError:
+        bad_short = True
+    nox.test.assert_true(bad_short, "ICC < 132 bytes rejected")
+
+    sing_mat: bool = False
+    try:
+        sm: Mat3x3 = Mat3x3(1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 0.0, 0.0, 0.0).invert()
+    except ColorProfileError:
+        sing_mat = True
+    nox.test.assert_true(sing_mat, "singular 3x3 matrix rejected")
+
+    # 1000 deterministic mutations
+    seed: int = 98765
+    it: int = 0
+    while it < 1000:
+        seed = (seed * 1103515245 + 12345) & 2147483647
+        mut: list[int] = []
+        k: int = 0
+        while k < blen:
+            mut.append(base_bytes[k])
+            k += 1
+        pos: int = (seed >> 4) % blen
+        mut[pos] = mut[pos] ^ ((seed >> 12) & 255)
+        mbuf: Buffer = nox.bytes.from_list(mut)
+        try:
+            p_m: IccProfile = parse_icc_profile(mbuf, lim)
+        except ColorProfileError:
+            pass
+        except ResourceLimitError:
+            pass
+        it += 1
+    nox.test.assert_eq_int(it, 1000, "1000 ICC mutations handled safely")
+
+
+test_bradford_and_wide_gamut_conversions()
+test_icc_binary_serialize_parse_and_embedded()
+test_trc_curves_and_cmyk()
+test_icc_adversarial_mutations_1000()
+print("icc_color_test-ok")

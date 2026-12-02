@@ -21,7 +21,7 @@ from transforms.resize import ResizeOptions, resize_with_options
 
 __all__: list[str] = ["CliResult", "run_cli_args", "run_cli"]
 
-CLI_VERSION_TEXT: str = "prism 1.1.0"
+CLI_VERSION_TEXT: str = "prism 1.2.0"
 
 class CliResult:
     """Captured result of a prism CLI invocation."""

@@ -3,7 +3,7 @@
 > **Verified with:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host verified:** macOS arm64 (Apple Silicon) — LLVM, QBE, `wasm32-wasi` (`wasmtime 51.0.0`), Freestanding  
 > **Date:** 2026-12-02  
-> **Active Release:** `v1.1.0` (Phases F0–F17 Complete)
+> **Active Release:** `v1.2.0` (Phases F0–F18 Complete)
 
 ## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming, HDR, CLI & Adapters (`v0.9.6`)
 
@@ -14,7 +14,7 @@
 | Configurable `ResourceLimits` (`default`, `strict_server`, `constrained_wasm`) | **VERIFIED** | `core/limits.nox` | LLVM, QBE, Freestanding | Enforces width, height, pixels, decoded bytes, input/output/metadata budgets |
 | `PixelFormat` (`GRAY8`, `RGB8`, `RGBA8`, `GRAY16`, `RGB16`, `RGBA16`, `RGBAF32`) | **VERIFIED** | `core/pixel.nox`, `core/hdr.nox` | LLVM, QBE, Freestanding | `Image16` (16-bit) & `ImageF32` (HDR float32 + exposure + Reinhard tonemap) verified |
 | `Image` (Immutable), `MutableImage`, `ImageView` (Zero-copy view) | **VERIFIED** | `core/image.nox` | LLVM, QBE, Freestanding | Snapshot isolation and parent storage lifetime preservation verified |
-| sRGB ↔ LinearSRGB, Straight ↔ Premultiplied Alpha & Linear Blending | **VERIFIED** | `core/color.nox` | LLVM, QBE, Freestanding | `convert_color_space`, `image_to_premultiplied`, `image_to_straight`, `blend_images_source_over` + ICC capability gating (`ColorProfileError`) |
+| sRGB ↔ LinearSRGB, DisplayP3/AdobeRGB/Rec2020, ICC v2/v4 Matrix/TRC & CMYK | **VERIFIED** | `core/color.nox`, `core/icc.nox` | LLVM, QBE, Freestanding | `convert_color_space`, `parse_icc_profile`, `build_minimal_icc_profile`, `bradford_adapt_matrix`, `convert_image_icc`, `cmyk_pixel_to_rgb` |
 | Bounded EXIF Parser, Cyclic-IFD Guard, GPS/Serial Strip & ICC Carry | **VERIFIED** | `core/metadata.nox` | LLVM, QBE, Freestanding | `parse_exif_buffer`, `sanitize_exif_buffer`, `build_minimal_exif_orientation` |
 | Extension-Independent Magic-Byte Sniffing (`sniff_format`) | **VERIFIED** | `codecs/sniff.nox` | LLVM, QBE, Freestanding | Detects PPM, PGM, BMP, PNG, JPEG, WebP, GIF, TIFF magic bytes |
 | Safe File & Memory I/O Adapters (`open_image`, `save_image`, `safe_join`) | **VERIFIED** | `adapters/file.nox`, `adapters/memory.nox` | LLVM, QBE | Atomic write, no-clobber default, and confined path traversal blocking |
@@ -53,8 +53,8 @@
 
 | Target / Profile | Core, Transform, Metadata & DEFLATE Kernels | File I/O (`PPM`/`PGM`/`BMP`/`PNG`/`GIF`) | Concurrency (`spawn`) | Status |
 |---|---|---|---|---|
-| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 19 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
-| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 19 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (LLVM)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 20 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
+| **macOS arm64 (QBE)** | **VERIFIED** | **VERIFIED** | **VERIFIED** | 20 test suites passed (`noxc 2.2.145`) + real benchmarks (`docs/performance.md`) |
 | **Freestanding (`--profile freestanding`)** | **VERIFIED** (55 pure modules incl. `core/*`, `transforms/*`, `filters/*`, `composite/*`, `draw/*`, `animation/*`, `pipeline/{nodes,graph,planner,tiles,cache,executor}`, `cli/options.nox`, `adapters/aura.nox`, `examples/wasm_kernel.nox`) | N/A (No OS FS) | N/A | 55 pure modules pass freestanding type-check |
 | **WASM (`wasm32-wasi`)** | **VERIFIED** (`examples/wasm_kernel.nox` + `tests/platforms/portability_test.nox`) | In-memory / WASI | N/A | Bit-exact `crc=1936478463` & `portability_test-ok` on `wasmtime 51.0.0` |
 | **WASM (`wasm32-freestanding`)** | **VERIFIED (SUBSET)** (`core/image.nox` 36 KiB `.wasm`) | Excluded | N/A | `nox.mathx.pow` ops require `wasm32-wasi` `libm` |

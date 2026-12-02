@@ -31,6 +31,7 @@ from composite.masks import apply_mask, masked_composite
 from core.color import blend_images_source_over, blend_source_over_linear, blend_source_over_straight, clamp_u8, convert_color_space, image_to_premultiplied, image_to_straight, linear_to_srgb_channel, premultiply_pixel, srgb_to_linear_channel, unpremultiply_pixel
 from core.errors import CodecUnavailableError, ColorProfileError, CorruptDataError, DecodeError, DimensionError, EncodeError, ImageIOError, InvalidImageError, NativeAdapterError, PipelineError, PrismError, ResourceLimitError, UnsupportedFormatError, UnsupportedPixelFormatError
 from core.hdr import Image16, ImageF32, Pixel16, PixelF32
+from core.icc import IccProfile, IccTrc, Mat3x3, bradford_adapt_matrix, build_minimal_icc_profile, cmyk_pixel_to_rgb, convert_cmyk_buffer_to_image, convert_image_icc, parse_icc_profile, transform_rgb_f32_icc
 from core.image import Image, ImageView, MutableImage, new_image, new_image_with_format
 from core.limits import ResourceLimits, checked_add, checked_buffer_size, checked_mul, checked_stride, checked_sub
 from core.metadata import ExifSummary, ImageInfo, ImageMetadata, build_minimal_exif_orientation, parse_exif_buffer, sanitize_exif_buffer, strip_private_metadata_from_image_meta
@@ -69,7 +70,7 @@ from transforms.resample import ResampleFilter, bicubic_weight, is_finite_float,
 from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_image, resize_with_options, thumbnail
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 
-PRISM_VERSION: str = "1.1.0"
+PRISM_VERSION: str = "1.2.0"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

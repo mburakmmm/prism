@@ -104,6 +104,8 @@ enum ColorSpace:
     SRGB
     LINEAR_SRGB
     DISPLAY_P3
+    ADOBE_RGB
+    REC2020
     UNKNOWN
     ICC_PROFILE
 
@@ -115,6 +117,10 @@ enum ColorSpace:
                 return "LinearSRGB"
             case ColorSpace.DISPLAY_P3:
                 return "DisplayP3"
+            case ColorSpace.ADOBE_RGB:
+                return "AdobeRGB"
+            case ColorSpace.REC2020:
+                return "Rec2020"
             case ColorSpace.UNKNOWN:
                 return "Unknown"
             case ColorSpace.ICC_PROFILE:

@@ -1,0 +1,681 @@
+import nox.bytes
+import nox.mathx
+from nox.binary import BinaryWriter
+from nox.buffer import Buffer
+from core.errors import ColorProfileError, DimensionError
+from core.image import Image, MutableImage
+from core.limits import ResourceLimits, checked_add, checked_mul
+from core.metadata import ImageMetadata
+from core.pixel import AlphaMode, ColorSpace, Pixel, PixelFormat
+
+__all__: list[str] = ["IccTrc", "Mat3x3", "IccProfile", "bradford_adapt_matrix", "parse_icc_profile", "build_minimal_icc_profile", "transform_rgb_f32_icc", "convert_image_icc", "cmyk_pixel_to_rgb", "convert_cmyk_buffer_to_image"]
+
+def _clamp01(v: float) -> float:
+    if v < 0.0:
+        return 0.0
+    if v > 1.0:
+        return 1.0
+    return v
+
+def _clamp_u8(v: int) -> int:
+    if v < 0:
+        return 0
+    if v > 255:
+        return 255
+    return v
+
+def _read_u16_be(data: Buffer, off: int) -> int:
+    return int(data.get(off)) << 8 | int(data.get(off + 1))
+
+def _read_u32_be(data: Buffer, off: int) -> int:
+    return (int(data.get(off)) << 24 | int(data.get(off + 1)) << 16 | int(data.get(off + 2)) << 8 | int(data.get(off + 3))) & 4294967295
+
+def _read_s15fixed16(data: Buffer, off: int) -> float:
+    raw: int = _read_u32_be(data, off)
+    if raw >= 2147483648:
+        return float(raw - 4294967296) / 65536.0
+    return float(raw) / 65536.0
+
+def _read_u8fixed8(data: Buffer, off: int) -> float:
+    return float(_read_u16_be(data, off)) / 256.0
+
+def _read_sig4(data: Buffer, off: int) -> str:
+    b: Buffer = Buffer(4)
+    b.set(0, data.get(off))
+    b.set(1, data.get(off + 1))
+    b.set(2, data.get(off + 2))
+    b.set(3, data.get(off + 3))
+    return nox.bytes.to_str(b)
+
+def _write_s15fixed16(bw: BinaryWriter, val: float) -> None:
+    scaled: int = int(nox.mathx.floor(val * 65536.0 + 0.5))
+    bw.write_u32_be(u32(scaled & 4294967295))
+
+def _write_sig4(bw: BinaryWriter, sig: str) -> None:
+    tb: Buffer = nox.bytes.from_str(sig)
+    if tb.len() < 4:
+        raise ColorProfileError("ICC signature must be 4 bytes: " + sig)
+    bw.write_u8(tb.get(0))
+    bw.write_u8(tb.get(1))
+    bw.write_u8(tb.get(2))
+    bw.write_u8(tb.get(3))
+
+class Mat3x3:
+    """3x3 floating-point matrix for CIE XYZ and Bradford chromatic adaptation."""
+
+    m00: float
+    m01: float
+    m02: float
+    m10: float
+    m11: float
+    m12: float
+    m20: float
+    m21: float
+    m22: float
+
+    def __init__(self, m00: float, m01: float, m02: float, m10: float, m11: float, m12: float, m20: float, m21: float, m22: float) -> None:
+        self.m00 = m00
+        self.m01 = m01
+        self.m02 = m02
+        self.m10 = m10
+        self.m11 = m11
+        self.m12 = m12
+        self.m20 = m20
+        self.m21 = m21
+        self.m22 = m22
+
+    def mul_vec(self, x: float, y: float, z: float) -> list[float]:
+        return [self.m00 * x + self.m01 * y + self.m02 * z, self.m10 * x + self.m11 * y + self.m12 * z, self.m20 * x + self.m21 * y + self.m22 * z]
+
+    def mul_mat(self, b: Mat3x3) -> Mat3x3:
+        return Mat3x3(self.m00 * b.m00 + self.m01 * b.m10 + self.m02 * b.m20, self.m00 * b.m01 + self.m01 * b.m11 + self.m02 * b.m21, self.m00 * b.m02 + self.m01 * b.m12 + self.m02 * b.m22, self.m10 * b.m00 + self.m11 * b.m10 + self.m12 * b.m20, self.m10 * b.m01 + self.m11 * b.m11 + self.m12 * b.m21, self.m10 * b.m02 + self.m11 * b.m12 + self.m12 * b.m22, self.m20 * b.m00 + self.m21 * b.m10 + self.m22 * b.m20, self.m20 * b.m01 + self.m21 * b.m11 + self.m22 * b.m21, self.m20 * b.m02 + self.m21 * b.m12 + self.m22 * b.m22)
+
+    def invert(self) -> Mat3x3:
+        c00: float = self.m11 * self.m22 - self.m12 * self.m21
+        c01: float = self.m12 * self.m20 - self.m10 * self.m22
+        c02: float = self.m10 * self.m21 - self.m11 * self.m20
+        det: float = self.m00 * c00 + self.m01 * c01 + self.m02 * c02
+        if nox.mathx.abs(det) < 1.0e-12:
+            raise ColorProfileError("singular 3x3 ICC color matrix (determinant near zero)")
+        inv_det: float = 1.0 / det
+        return Mat3x3(c00 * inv_det, (self.m02 * self.m21 - self.m01 * self.m22) * inv_det, (self.m01 * self.m12 - self.m02 * self.m11) * inv_det, c01 * inv_det, (self.m00 * self.m22 - self.m02 * self.m20) * inv_det, (self.m02 * self.m10 - self.m00 * self.m12) * inv_det, c02 * inv_det, (self.m01 * self.m20 - self.m00 * self.m21) * inv_det, (self.m00 * self.m11 - self.m01 * self.m10) * inv_det)
+
+def bradford_adapt_matrix(src_white: list[float], dst_white: list[float]) -> Mat3x3:
+    """Compute the 3x3 Bradford chromatic adaptation matrix from src_white XYZ to dst_white XYZ."""
+    if len(src_white) < 3 or len(dst_white) < 3:
+        raise ColorProfileError("white point XYZ requires 3 components")
+    m_brad: Mat3x3 = Mat3x3(0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296)
+    m_inv: Mat3x3 = m_brad.invert()
+    s_lms: list[float] = m_brad.mul_vec(src_white[0], src_white[1], src_white[2])
+    d_lms: list[float] = m_brad.mul_vec(dst_white[0], dst_white[1], dst_white[2])
+    if nox.mathx.abs(s_lms[0]) < 1.0e-6 or nox.mathx.abs(s_lms[1]) < 1.0e-6 or nox.mathx.abs(s_lms[2]) < 1.0e-6:
+        raise ColorProfileError("invalid zero white point cone response in Bradford adaptation")
+    diag: Mat3x3 = Mat3x3(d_lms[0] / s_lms[0], 0.0, 0.0, 0.0, d_lms[1] / s_lms[1], 0.0, 0.0, 0.0, d_lms[2] / s_lms[2])
+    return m_inv.mul_mat(diag.mul_mat(m_brad))
+
+def _rgb_to_xyz_d50_from_primaries(rx: float, ry: float, gx: float, gy: float, bx: float, by: float) -> Mat3x3:
+    d65: list[float] = [0.95047, 1.0, 1.08883]
+    d50: list[float] = [0.96422, 1.0, 0.82521]
+    xr: float = rx / ry
+    yr: float = 1.0
+    zr: float = (1.0 - rx - ry) / ry
+    xg: float = gx / gy
+    yg: float = 1.0
+    zg: float = (1.0 - gx - gy) / gy
+    xb: float = bx / by
+    yb: float = 1.0
+    zb: float = (1.0 - bx - by) / by
+    prim: Mat3x3 = Mat3x3(xr, xg, xb, yr, yg, yb, zr, zg, zb)
+    s: list[float] = prim.invert().mul_vec(d65[0], d65[1], d65[2])
+    m_d65: Mat3x3 = Mat3x3(s[0] * xr, s[1] * xg, s[2] * xb, s[0] * yr, s[1] * yg, s[2] * yb, s[0] * zr, s[1] * zg, s[2] * zb)
+    adapt: Mat3x3 = bradford_adapt_matrix(d65, d50)
+    return adapt.mul_mat(m_d65)
+
+class IccTrc:
+    """ICC Tone Reproduction Curve (identity, pure gamma, parametric types 0..4, or 1D LUT)."""
+
+    # kind: 0 = identity, 1 = pure gamma, 2 = parametric, 3 = curv LUT
+    kind: int
+    gamma: float
+    func_type: int
+    a: float
+    b: float
+    c: float
+    d: float
+    e: float
+    f: float
+    table: list[float]
+
+    def __init__(self, kind: int, gamma: float, func_type: int, a: float, b: float, c: float, d: float, e: float, f: float, table: list[float]) -> None:
+        self.kind = kind
+        self.gamma = gamma
+        self.func_type = func_type
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        self.e = e
+        self.f = f
+        self.table = table
+
+    @staticmethod
+    def identity() -> IccTrc:
+        empty_t: list[float] = []
+        return IccTrc(0, 1.0, 0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, empty_t)
+
+    @staticmethod
+    def pure_gamma(g: float) -> IccTrc:
+        if g <= 0.0:
+            raise ColorProfileError("ICC TRC gamma must be positive")
+        empty_t: list[float] = []
+        return IccTrc(1, g, 0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, empty_t)
+
+    @staticmethod
+    def srgb_trc() -> IccTrc:
+        empty_t: list[float] = []
+        return IccTrc(2, 2.4, 3, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045, 0.0, 0.0, empty_t)
+
+    @staticmethod
+    def rec2020_trc() -> IccTrc:
+        empty_t: list[float] = []
+        alpha: float = 1.09929682680944
+        beta: float = 0.018053968510807
+        return IccTrc(2, 1.0 / 0.45, 3, 1.0 / alpha, (alpha - 1.0) / alpha, 1.0 / 4.5, beta * 4.5, 0.0, 0.0, empty_t)
+
+    @staticmethod
+    def lut(entries: list[float]) -> IccTrc:
+        if len(entries) < 2:
+            raise ColorProfileError("ICC curv LUT requires at least 2 entries")
+        return IccTrc(3, 1.0, 0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, entries)
+
+    def eval_to_linear(self, x_in: float) -> float:
+        x: float = _clamp01(x_in)
+        if self.kind == 0:
+            return x
+        if self.kind == 1:
+            return nox.mathx.pow(x, self.gamma)
+        if self.kind == 2:
+            if self.func_type == 0:
+                return nox.mathx.pow(x, self.gamma)
+            if self.func_type == 1:
+                thresh1: float = 0.0
+                if self.a != 0.0:
+                    thresh1 = -self.b / self.a
+                if x >= thresh1:
+                    return nox.mathx.pow(self.a * x + self.b, self.gamma)
+                return 0.0
+            if self.func_type == 2:
+                thresh2: float = 0.0
+                if self.a != 0.0:
+                    thresh2 = -self.b / self.a
+                if x >= thresh2:
+                    return nox.mathx.pow(self.a * x + self.b, self.gamma) + self.c
+                return self.c
+            if self.func_type == 3:
+                if x >= self.d:
+                    return nox.mathx.pow(self.a * x + self.b, self.gamma)
+                return self.c * x
+            if x >= self.d:
+                return nox.mathx.pow(self.a * x + self.b, self.gamma) + self.e
+            return self.c * x + self.f
+
+        # kind == 3: 1D LUT with linear interpolation
+        n: int = len(self.table)
+        pos_f: float = x * float(n - 1)
+        idx0: int = int(nox.mathx.floor(pos_f))
+        if idx0 >= n - 1:
+            return self.table[n - 1]
+        frac: float = pos_f - float(idx0)
+        return self.table[idx0] * (1.0 - frac) + self.table[idx0 + 1] * frac
+
+    def eval_from_linear(self, y_in: float) -> float:
+        y: float = _clamp01(y_in)
+        if self.kind == 0:
+            return y
+        if self.kind == 1:
+            return nox.mathx.pow(y, 1.0 / self.gamma)
+        if self.kind == 2 and self.func_type == 0:
+            return nox.mathx.pow(y, 1.0 / self.gamma)
+        if self.kind == 2 and self.func_type == 3 and self.c > 0.0 and self.a > 0.0:
+            lin_cut: float = self.c * self.d
+            if y < lin_cut:
+                return _clamp01(y / self.c)
+            return _clamp01((nox.mathx.pow(y, 1.0 / self.gamma) - self.b) / self.a)
+
+        # Monotonic binary search over [0.0, 1.0] for general parametric/LUT curves
+        lo: float = 0.0
+        hi: float = 1.0
+        it: int = 0
+        while it < 24:
+            mid: float = 0.5 * (lo + hi)
+            if self.eval_to_linear(mid) < y:
+                lo = mid
+            else:
+                hi = mid
+            it += 1
+        return 0.5 * (lo + hi)
+
+class IccProfile:
+    """Parsed or built-in ICC v2/v4 RGB Matrix/TRC color profile (D50 PCS)."""
+
+    version_major: int
+    version_minor: int
+    color_space_sig: str
+    pcs_sig: str
+    rgb_to_xyz_d50: Mat3x3
+    xyz_d50_to_rgb: Mat3x3
+    r_trc: IccTrc
+    g_trc: IccTrc
+    b_trc: IccTrc
+    white_point_xyz: list[float]
+
+    def __init__(self, version_major: int, version_minor: int, color_space_sig: str, pcs_sig: str, rgb_to_xyz_d50: Mat3x3, r_trc: IccTrc, g_trc: IccTrc, b_trc: IccTrc, white_point_xyz: list[float]) -> None:
+        self.version_major = version_major
+        self.version_minor = version_minor
+        self.color_space_sig = color_space_sig
+        self.pcs_sig = pcs_sig
+        self.rgb_to_xyz_d50 = rgb_to_xyz_d50
+        self.xyz_d50_to_rgb = rgb_to_xyz_d50.invert()
+        self.r_trc = r_trc
+        self.g_trc = g_trc
+        self.b_trc = b_trc
+        self.white_point_xyz = white_point_xyz
+
+    @staticmethod
+    def srgb() -> IccProfile:
+        m: Mat3x3 = _rgb_to_xyz_d50_from_primaries(0.64, 0.33, 0.3, 0.6, 0.15, 0.06)
+        trc: IccTrc = IccTrc.srgb_trc()
+        return IccProfile(4, 3, "RGB ", "XYZ ", m, trc, trc, trc, [0.96422, 1.0, 0.82521])
+
+    @staticmethod
+    def linear_srgb() -> IccProfile:
+        m: Mat3x3 = _rgb_to_xyz_d50_from_primaries(0.64, 0.33, 0.3, 0.6, 0.15, 0.06)
+        trc: IccTrc = IccTrc.identity()
+        return IccProfile(4, 3, "RGB ", "XYZ ", m, trc, trc, trc, [0.96422, 1.0, 0.82521])
+
+    @staticmethod
+    def display_p3() -> IccProfile:
+        m: Mat3x3 = _rgb_to_xyz_d50_from_primaries(0.68, 0.32, 0.265, 0.69, 0.15, 0.06)
+        trc: IccTrc = IccTrc.srgb_trc()
+        return IccProfile(4, 3, "RGB ", "XYZ ", m, trc, trc, trc, [0.96422, 1.0, 0.82521])
+
+    @staticmethod
+    def adobe_rgb() -> IccProfile:
+        m: Mat3x3 = _rgb_to_xyz_d50_from_primaries(0.64, 0.33, 0.21, 0.71, 0.15, 0.06)
+        trc: IccTrc = IccTrc.pure_gamma(563.0 / 256.0)
+        return IccProfile(4, 3, "RGB ", "XYZ ", m, trc, trc, trc, [0.96422, 1.0, 0.82521])
+
+    @staticmethod
+    def rec2020() -> IccProfile:
+        m: Mat3x3 = _rgb_to_xyz_d50_from_primaries(0.708, 0.292, 0.17, 0.797, 0.131, 0.046)
+        trc: IccTrc = IccTrc.rec2020_trc()
+        return IccProfile(4, 3, "RGB ", "XYZ ", m, trc, trc, trc, [0.96422, 1.0, 0.82521])
+
+    @staticmethod
+    def for_color_space(cs: ColorSpace) -> IccProfile:
+        if cs == ColorSpace.SRGB:
+            return IccProfile.srgb()
+        if cs == ColorSpace.LINEAR_SRGB:
+            return IccProfile.linear_srgb()
+        if cs == ColorSpace.DISPLAY_P3:
+            return IccProfile.display_p3()
+        if cs == ColorSpace.ADOBE_RGB:
+            return IccProfile.adobe_rgb()
+        if cs == ColorSpace.REC2020:
+            return IccProfile.rec2020()
+        raise ColorProfileError("no built-in ICC profile for ColorSpace " + cs.name())
+
+def _parse_xyz_tag(data: Buffer, off: int, length: int) -> list[float]:
+    if length < 20 or off + 20 > data.len():
+        raise ColorProfileError("truncated ICC XYZ tag")
+    if _read_sig4(data, off) != "XYZ ":
+        raise ColorProfileError("invalid ICC XYZ tag type")
+    return [_read_s15fixed16(data, off + 8), _read_s15fixed16(data, off + 12), _read_s15fixed16(data, off + 16)]
+
+def _parse_trc_tag(data: Buffer, off: int, length: int) -> IccTrc:
+    if length < 12 or off + 12 > data.len():
+        raise ColorProfileError("truncated ICC TRC tag")
+    tsig: str = _read_sig4(data, off)
+    if tsig == "curv":
+        count: int = _read_u32_be(data, off + 8)
+        if count == 0:
+            return IccTrc.identity()
+        if count == 1:
+            if length < 14 or off + 14 > data.len():
+                raise ColorProfileError("truncated ICC curv gamma tag")
+            return IccTrc.pure_gamma(_read_u8fixed8(data, off + 12))
+        if count > 65536:
+            raise ColorProfileError("ICC curv LUT count exceeds 65536")
+        need: int = checked_add(12, checked_mul(count, 2))
+        if length < need or off + need > data.len():
+            raise ColorProfileError("truncated ICC curv LUT entries")
+        entries: list[float] = []
+        i: int = 0
+        while i < count:
+            entries.append(float(_read_u16_be(data, off + 12 + i * 2)) / 65535.0)
+            i += 1
+        return IccTrc.lut(entries)
+
+    if tsig == "para":
+        if length < 16 or off + 16 > data.len():
+            raise ColorProfileError("truncated ICC para TRC tag")
+        ftype: int = _read_u16_be(data, off + 8)
+        param_counts: list[int] = [1, 3, 4, 5, 7]
+        if ftype < 0 or ftype > 4:
+            raise ColorProfileError("unsupported ICC parametric curve type: " + str(ftype))
+        p_cnt: int = param_counts[ftype]
+        need_p: int = checked_add(12, checked_mul(p_cnt, 4))
+        if length < need_p or off + need_p > data.len():
+            raise ColorProfileError("truncated ICC para parameters")
+        g: float = _read_s15fixed16(data, off + 12)
+        if g <= 0.0:
+            raise ColorProfileError("ICC para gamma must be positive")
+        a: float = 1.0
+        b: float = 0.0
+        c: float = 0.0
+        d: float = 0.0
+        e: float = 0.0
+        f: float = 0.0
+        if p_cnt >= 3:
+            a = _read_s15fixed16(data, off + 16)
+            b = _read_s15fixed16(data, off + 20)
+        if p_cnt >= 4:
+            c = _read_s15fixed16(data, off + 24)
+        if p_cnt >= 5:
+            d = _read_s15fixed16(data, off + 28)
+        if p_cnt >= 7:
+            e = _read_s15fixed16(data, off + 32)
+            f = _read_s15fixed16(data, off + 36)
+        empty_t: list[float] = []
+        return IccTrc(2, g, ftype, a, b, c, d, e, f, empty_t)
+
+    raise ColorProfileError("unsupported ICC TRC tag type: " + tsig)
+
+def parse_icc_profile(data: Buffer, lim: ResourceLimits) -> IccProfile:
+    """Parse and validate a binary ICC v2/v4 RGB Matrix/TRC profile under ResourceLimits."""
+    lim.validate_metadata_size(data.len())
+    total: int = data.len()
+    if total < 132:
+        raise ColorProfileError("ICC profile shorter than 132 bytes")
+    if _read_sig4(data, 36) != "acsp":
+        raise ColorProfileError("invalid ICC profile magic 'acsp'")
+
+    prof_size: int = _read_u32_be(data, 0)
+    if prof_size < 132 or prof_size > total:
+        raise ColorProfileError("invalid ICC profile size header")
+
+    ver_major: int = int(data.get(8))
+    ver_minor: int = int(data.get(9)) >> 4
+    cs_sig: str = _read_sig4(data, 16)
+    pcs_sig: str = _read_sig4(data, 20)
+    if cs_sig != "RGB ":
+        raise ColorProfileError("only RGB ICC profiles are supported by Matrix/TRC parser, got: " + cs_sig)
+    if pcs_sig != "XYZ ":
+        raise ColorProfileError("only XYZ PCS ICC profiles are supported by Matrix/TRC parser, got: " + pcs_sig)
+
+    tag_count: int = _read_u32_be(data, 128)
+    if tag_count <= 0 or tag_count > 256:
+        raise ColorProfileError("ICC tag count out of bounds: " + str(tag_count))
+    table_end: int = checked_add(132, checked_mul(tag_count, 12))
+    if table_end > prof_size:
+        raise ColorProfileError("ICC tag table exceeds profile size")
+
+    has_rxyz: bool = False
+    has_gxyz: bool = False
+    has_bxyz: bool = False
+    has_rtrc: bool = False
+    has_gtrc: bool = False
+    has_btrc: bool = False
+    rxyz: list[float] = [0.0, 0.0, 0.0]
+    gxyz: list[float] = [0.0, 0.0, 0.0]
+    bxyz: list[float] = [0.0, 0.0, 0.0]
+    wtpt: list[float] = [0.96422, 1.0, 0.82521]
+    rtrc: IccTrc = IccTrc.identity()
+    gtrc: IccTrc = IccTrc.identity()
+    btrc: IccTrc = IccTrc.identity()
+
+    i: int = 0
+    while i < tag_count:
+        entry_off: int = 132 + i * 12
+        tsig: str = _read_sig4(data, entry_off)
+        toff: int = _read_u32_be(data, entry_off + 4)
+        tlen: int = _read_u32_be(data, entry_off + 8)
+        tend: int = checked_add(toff, tlen)
+        if toff < 132 or tend > prof_size:
+            raise ColorProfileError("ICC tag '" + tsig + "' offset/length out of bounds")
+
+        if tsig == "rXYZ":
+            rxyz = _parse_xyz_tag(data, toff, tlen)
+            has_rxyz = True
+        elif tsig == "gXYZ":
+            gxyz = _parse_xyz_tag(data, toff, tlen)
+            has_gxyz = True
+        elif tsig == "bXYZ":
+            bxyz = _parse_xyz_tag(data, toff, tlen)
+            has_bxyz = True
+        elif tsig == "wtpt":
+            wtpt = _parse_xyz_tag(data, toff, tlen)
+        elif tsig == "rTRC":
+            rtrc = _parse_trc_tag(data, toff, tlen)
+            has_rtrc = True
+        elif tsig == "gTRC":
+            gtrc = _parse_trc_tag(data, toff, tlen)
+            has_gtrc = True
+        elif tsig == "bTRC":
+            btrc = _parse_trc_tag(data, toff, tlen)
+            has_btrc = True
+        i += 1
+
+    if not (has_rxyz and has_gxyz and has_bxyz and has_rtrc and has_gtrc and has_btrc):
+        raise ColorProfileError("ICC RGB Matrix/TRC profile missing required rXYZ/gXYZ/bXYZ/rTRC/gTRC/bTRC tags")
+
+    mat: Mat3x3 = Mat3x3(rxyz[0], gxyz[0], bxyz[0], rxyz[1], gxyz[1], bxyz[1], rxyz[2], gxyz[2], bxyz[2])
+    return IccProfile(ver_major, ver_minor, cs_sig, pcs_sig, mat, rtrc, gtrc, btrc, wtpt)
+
+def _encode_xyz_tag(x: float, y: float, z: float) -> Buffer:
+    b: Buffer = Buffer(20)
+    bw: BinaryWriter = BinaryWriter(b)
+    _write_sig4(bw, "XYZ ")
+    bw.write_u32_be(u32(0))
+    _write_s15fixed16(bw, x)
+    _write_s15fixed16(bw, y)
+    _write_s15fixed16(bw, z)
+    return b
+
+def _encode_trc_tag(trc: IccTrc) -> Buffer:
+    if trc.kind == 0:
+        b0: Buffer = Buffer(12)
+        bw0: BinaryWriter = BinaryWriter(b0)
+        _write_sig4(bw0, "curv")
+        bw0.write_u32_be(u32(0))
+        bw0.write_u32_be(u32(0))
+        return b0
+    if trc.kind == 1:
+        b1: Buffer = Buffer(16)
+        bw1: BinaryWriter = BinaryWriter(b1)
+        _write_sig4(bw1, "curv")
+        bw1.write_u32_be(u32(0))
+        bw1.write_u32_be(u32(1))
+        g88: int = int(nox.mathx.floor(trc.gamma * 256.0 + 0.5))
+        bw1.write_u16_be(u16(g88 & 65535))
+        bw1.write_u16_be(u16(0))
+        return b1
+    if trc.kind == 2:
+        b2: Buffer = Buffer(40)
+        bw2: BinaryWriter = BinaryWriter(b2)
+        _write_sig4(bw2, "para")
+        bw2.write_u32_be(u32(0))
+        bw2.write_u16_be(u16(3))
+        bw2.write_u16_be(u16(0))
+        _write_s15fixed16(bw2, trc.gamma)
+        _write_s15fixed16(bw2, trc.a)
+        _write_s15fixed16(bw2, trc.b)
+        _write_s15fixed16(bw2, trc.c)
+        _write_s15fixed16(bw2, trc.d)
+        # Pad 8 bytes to 40 (4-byte aligned)
+        bw2.write_u32_be(u32(0))
+        bw2.write_u32_be(u32(0))
+        return b2
+    b_lut: Buffer = Buffer(12 + len(trc.table) * 2)
+    bw_l: BinaryWriter = BinaryWriter(b_lut)
+    _write_sig4(bw_l, "curv")
+    bw_l.write_u32_be(u32(0))
+    bw_l.write_u32_be(u32(len(trc.table)))
+    i: int = 0
+    while i < len(trc.table):
+        bw_l.write_u16_be(u16(int(nox.mathx.floor(_clamp01(trc.table[i]) * 65535.0 + 0.5))))
+        i += 1
+    return b_lut
+
+def build_minimal_icc_profile(prof: IccProfile) -> Buffer:
+    """Serialize an IccProfile into a valid binary ICC v4 RGB Matrix/TRC profile Buffer."""
+    m: Mat3x3 = prof.rgb_to_xyz_d50
+    tags: list[str] = ["wtpt", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"]
+    payloads: list[Buffer] = [_encode_xyz_tag(prof.white_point_xyz[0], prof.white_point_xyz[1], prof.white_point_xyz[2]), _encode_xyz_tag(m.m00, m.m10, m.m20), _encode_xyz_tag(m.m01, m.m11, m.m21), _encode_xyz_tag(m.m02, m.m12, m.m22), _encode_trc_tag(prof.r_trc), _encode_trc_tag(prof.g_trc), _encode_trc_tag(prof.b_trc)]
+
+    tag_count: int = len(tags)
+    data_start: int = 128 + 4 + tag_count * 12
+    total_size: int = data_start
+    i: int = 0
+    while i < tag_count:
+        total_size += payloads[i].len()
+        i += 1
+
+    out: Buffer = Buffer(total_size)
+    bw: BinaryWriter = BinaryWriter(out)
+    bw.write_u32_be(u32(total_size))
+    _write_sig4(bw, "PRSM")
+    bw.write_u8(u8(prof.version_major))
+    bw.write_u8(u8(prof.version_minor << 4))
+    bw.write_u16_be(u16(0))
+    _write_sig4(bw, "mntr")
+    _write_sig4(bw, "RGB ")
+    _write_sig4(bw, "XYZ ")
+    # 12 bytes date/time
+    bw.write_u32_be(u32(0))
+    bw.write_u32_be(u32(0))
+    bw.write_u32_be(u32(0))
+    _write_sig4(bw, "acsp")
+    _write_sig4(bw, "APPL")
+    # Flags, dev mfg, dev model, attrs (20 bytes)
+    k: int = 0
+    while k < 5:
+        bw.write_u32_be(u32(0))
+        k += 1
+    # Rendering intent + D50 illuminant (16 bytes)
+    bw.write_u32_be(u32(0))
+    _write_s15fixed16(bw, 0.9642)
+    _write_s15fixed16(bw, 1.0)
+    _write_s15fixed16(bw, 0.8249)
+    # Creator + 44 bytes reserved
+    _write_sig4(bw, "PRSM")
+    r_k: int = 0
+    while r_k < 11:
+        bw.write_u32_be(u32(0))
+        r_k += 1
+
+    # Tag table
+    bw.write_u32_be(u32(tag_count))
+    cur_off: int = data_start
+    i = 0
+    while i < tag_count:
+        _write_sig4(bw, tags[i])
+        bw.write_u32_be(u32(cur_off))
+        bw.write_u32_be(u32(payloads[i].len()))
+        cur_off += payloads[i].len()
+        i += 1
+
+    # Tag payloads
+    i = 0
+    while i < tag_count:
+        p: Buffer = payloads[i]
+        j: int = 0
+        while j < p.len():
+            bw.write_u8(p.get(j))
+            j += 1
+        i += 1
+    return out
+
+def transform_rgb_f32_icc(r: float, g: float, b: float, src: IccProfile, dst: IccProfile) -> list[float]:
+    """Transform normalized RGB [0..1] from src IccProfile to dst IccProfile via D50 XYZ PCS."""
+    lr: float = src.r_trc.eval_to_linear(r)
+    lg: float = src.g_trc.eval_to_linear(g)
+    lb: float = src.b_trc.eval_to_linear(b)
+    xyz: list[float] = src.rgb_to_xyz_d50.mul_vec(lr, lg, lb)
+    dst_lin: list[float] = dst.xyz_d50_to_rgb.mul_vec(xyz[0], xyz[1], xyz[2])
+    return [dst.r_trc.eval_from_linear(dst_lin[0]), dst.g_trc.eval_from_linear(dst_lin[1]), dst.b_trc.eval_from_linear(dst_lin[2])]
+
+def convert_image_icc(img: Image, src: IccProfile, dst: IccProfile, target_space: ColorSpace) -> Image:
+    """Convert an Image between arbitrary ICC Matrix/TRC profiles, preserving alpha and metadata."""
+    w: int = img.width()
+    h: int = img.height()
+    out_mut: MutableImage = MutableImage.create(w, h, img.pixel_format(), Pixel.transparent(), img.limits)
+    was_premult: bool = img.alpha_mode == AlphaMode.PREMULTIPLIED
+
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            px: Pixel = img.get_pixel(x, y)
+            sr: int = px.r
+            sg: int = px.g
+            sb: int = px.b
+            if was_premult and px.a > 0 and px.a < 255:
+                sr = _clamp_u8(sr * 255 // px.a)
+                sg = _clamp_u8(sg * 255 // px.a)
+                sb = _clamp_u8(sb * 255 // px.a)
+            elif was_premult and px.a == 0:
+                sr = 0
+                sg = 0
+                sb = 0
+
+            rgb_out: list[float] = transform_rgb_f32_icc(float(sr) / 255.0, float(sg) / 255.0, float(sb) / 255.0, src, dst)
+            or8: int = _clamp_u8(int(nox.mathx.floor(rgb_out[0] * 255.0 + 0.5)))
+            og8: int = _clamp_u8(int(nox.mathx.floor(rgb_out[1] * 255.0 + 0.5)))
+            ob8: int = _clamp_u8(int(nox.mathx.floor(rgb_out[2] * 255.0 + 0.5)))
+            if was_premult and px.a < 255:
+                or8 = _clamp_u8(or8 * px.a // 255)
+                og8 = _clamp_u8(og8 * px.a // 255)
+                ob8 = _clamp_u8(ob8 * px.a // 255)
+            out_mut.set_pixel(x, y, Pixel.rgba(or8, og8, ob8, px.a))
+            x += 1
+        y += 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = target_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res
+
+def cmyk_pixel_to_rgb(c: int, m: int, y: int, k: int) -> Pixel:
+    """Convert 8-bit CMYK (0..255) to sRGB Pixel using standard subtractive ink conversion."""
+    cf: float = float(_clamp_u8(c)) / 255.0
+    mf: float = float(_clamp_u8(m)) / 255.0
+    yf: float = float(_clamp_u8(y)) / 255.0
+    kf: float = float(_clamp_u8(k)) / 255.0
+    r: int = _clamp_u8(int(nox.mathx.floor(255.0 * (1.0 - cf) * (1.0 - kf) + 0.5)))
+    g: int = _clamp_u8(int(nox.mathx.floor(255.0 * (1.0 - mf) * (1.0 - kf) + 0.5)))
+    b: int = _clamp_u8(int(nox.mathx.floor(255.0 * (1.0 - yf) * (1.0 - kf) + 0.5)))
+    return Pixel.rgb(r, g, b)
+
+def convert_cmyk_buffer_to_image(width: int, height: int, cmyk_buf: Buffer, lim: ResourceLimits) -> Image:
+    """Convert a tightly-packed 8-bit CMYK Buffer (4 bytes/pixel) into an sRGB RGB8 Image."""
+    if width <= 0 or height <= 0:
+        raise DimensionError("CMYK image dimensions must be positive")
+    req: int = lim.validate_dimensions(width, height, 4)
+    if cmyk_buf.len() < req:
+        raise DimensionError("CMYK buffer shorter than required " + str(req))
+    mut: MutableImage = MutableImage.create(width, height, PixelFormat.RGB8, Pixel.black(), lim)
+    y: int = 0
+    while y < height:
+        x: int = 0
+        while x < width:
+            off: int = (y * width + x) * 4
+            px: Pixel = cmyk_pixel_to_rgb(int(cmyk_buf.get(off)), int(cmyk_buf.get(off + 1)), int(cmyk_buf.get(off + 2)), int(cmyk_buf.get(off + 3)))
+            mut.set_pixel(x, y, px)
+            x += 1
+        y += 1
+    res: Image = mut.to_image()
+    res.color_space = ColorSpace.SRGB
+    res.alpha_mode = AlphaMode.OPAQUE
+    return res

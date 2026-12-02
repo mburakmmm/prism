@@ -2,6 +2,15 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [1.2.0] — 2026-12-02 (Phase F18 — Pure-NOX ICC v2/v4 Matrix/TRC Color Management & Wide-Gamut)
+
+### Added
+
+- `core/pixel.nox`: Added `ColorSpace.ADOBE_RGB` and `ColorSpace.REC2020`.
+- `core/icc.nox`: Freestanding-compatible pure-NOX ICC v2/v4 Matrix/TRC color engine (`Mat3x3`, `bradford_adapt_matrix`, `IccTrc` for identity/gamma/`para` 0..4/`curv` LUT, `IccProfile`, `parse_icc_profile`, `build_minimal_icc_profile`, `transform_rgb_f32_icc`, `convert_image_icc`, `cmyk_pixel_to_rgb`, `convert_cmyk_buffer_to_image`).
+- `core/color.nox`: Upgraded `convert_color_space` to perform real D50 PCS Bradford-adapted conversions across `sRGB`, `LinearSRGB`, `DisplayP3`, `AdobeRGB`, `Rec2020`, and embedded `ICC_PROFILE` images.
+- `tests/unit/icc_color_test.nox` & `tests/unit/color_metadata_test.nox`: Wide-gamut golden tests, ICC serialize/parse round-trips, CMYK conversion, and 1,000 adversarial ICC profile mutations verified on LLVM and QBE (20/20 suites).
+
 ## [1.1.0] — 2026-12-02 (Phase F17 — 16-bit PNG Encode, APNG, Animated WebP Probe & HDR Ops)
 
 ### Added

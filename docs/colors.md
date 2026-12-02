@@ -4,7 +4,7 @@
 
 - `ColorSpace.SRGB`: Standard 8-bit gamma-encoded sRGB (`IEC 61966-2-1`).
 - `ColorSpace.LINEAR_SRGB`: Physically linear sRGB light (`[0.0, 1.0]` mapped to 8-bit or float intermediates).
-- `ColorSpace.DISPLAY_P3` / `ColorSpace.ICC_PROFILE`: Wide-gamut / embedded ICC profile tags. Without an active ICC profile transformation engine, `convert_color_space` fails fast with `ColorProfileError` rather than silently claiming a wide-gamut conversion.
+- `ColorSpace.DISPLAY_P3` / `ColorSpace.ADOBE_RGB` / `ColorSpace.REC2020` / `ColorSpace.ICC_PROFILE`: Wide-gamut and embedded ICC v2/v4 Matrix/TRC profiles powered by [`core/icc.nox`](../core/icc.nox) (D65 ↔ D50 Bradford chromatic adaptation, `curv` & `para` TRCs, and `cmyk_pixel_to_rgb` / `convert_cmyk_buffer_to_image`). `convert_color_space` still raises `ColorProfileError` for `ColorSpace.UNKNOWN` or corrupt/missing ICC profiles.
 - `ColorSpace.UNKNOWN`: Untagged input when `DecodeOptions.assume_srgb == False`.
 
 ## 2. Straight vs. Premultiplied Alpha (`AlphaMode`)

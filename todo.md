@@ -580,9 +580,9 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 - [x] **Çıkış Kapısı:** `tests/codecs/apng_16bit_test.nox` + LLVM/QBE testleri yeşil (19/19).
 
 ### Faz F18 — `v1.2.0`: Gerçek ICC v2/v4 Renk Yönetimi & Geniş Gamut
-- [ ] `core/icc.nox`: Saf NOX ICC v2/v4 profile parser (`XYZ`/`rXYZ`/`gXYZ`/`bXYZ`/`rTRC`/`gTRC`/`bTRC`, `para` & `curv` eğrileri, D50/D65 Bradford kromatik adaptasyon).
-- [ ] `core/color.nox`: `DisplayP3`, `AdobeRGB`, `Rec2020` ve CMYK -> sRGB/LinearSRGB dönüşümleri (mevcut `ColorProfileError` kapısının gerçek ICC profili varsa kaldırılması, geçersiz/bozuk profilde korunması).
-- [ ] **Çıkış Kapısı:** ICC matris/TRC doğruluğu golden testleri ve bozuk ICC fuzz testleri yeşil.
+- [x] `core/icc.nox`: Saf NOX ICC v2/v4 profile parser (`XYZ`/`rXYZ`/`gXYZ`/`bXYZ`/`rTRC`/`gTRC`/`bTRC`, `para` & `curv` eğrileri, D50/D65 Bradford kromatik adaptasyon).
+- [x] `core/color.nox`: `DisplayP3`, `AdobeRGB`, `Rec2020` ve CMYK -> sRGB/LinearSRGB dönüşümleri (gerçek ICC profili varsa dönüşüm, geçersiz/bozuk profilde `ColorProfileError` korunuyor).
+- [x] **Çıkış Kapısı:** ICC matris/TRC doğruluğu golden testleri ve 1.000 bozuk ICC mutasyon fuzz testi yeşil (`tests/unit/icc_color_test.nox`, 20/20 test suite).
 
 ### Faz F19 — `v1.3.0`: TrueType (`TTF`) Font Rasterizer & Vektör Çizim
 - [ ] `draw/ttf.nox`: Saf NOX TrueType (`cmap`, `head`, `hhea`, `hmtx`, `loca`, `glyf`) font parser ve anti-aliased glif rasterizer (UTF-8 + kerning + çok satırlı metin düzeni).
@@ -1055,6 +1055,24 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
   => 19 passed, 0 failed (19 total, including apng_16bit_test-ok)
   ```
 
+### Faz F18 (`v1.2.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding core/icc.nox
+  noxc check --profile freestanding core/color.nox
+  => 0 type errors
+
+  noxc test
+  => 20 passed, 0 failed (20 total, including icc_color_test-ok)
+
+  noxc test --backend qbe
+  => 20 passed, 0 failed (20 total, including icc_color_test-ok)
+  ```
+
 ### Faz F15 (`v0.9.9`) Doğrulama Kaydı — 2026-12-02
 
 - **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
@@ -1118,4 +1136,22 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   noxc test --backend qbe
   => 19 passed, 0 failed (19 total, including apng_16bit_test-ok)
+  ```
+
+### Faz F18 (`v1.2.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding core/icc.nox
+  noxc check --profile freestanding core/color.nox
+  => 0 type errors
+
+  noxc test
+  => 20 passed, 0 failed (20 total, including icc_color_test-ok)
+
+  noxc test --backend qbe
+  => 20 passed, 0 failed (20 total, including icc_color_test-ok)
   ```

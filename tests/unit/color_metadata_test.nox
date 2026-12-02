@@ -50,20 +50,18 @@ def test_color_space_conversion_and_icc_gating() -> None:
     nox.test.assert_true(back_srgb.color_space == ColorSpace.SRGB, "converted back to SRGB")
     nox.test.assert_true(abs(back_srgb.get_pixel(0, 0).r - 128) <= 2, "sRGB -> LinearSRGB -> sRGB channel accuracy")
 
-    # Capability gating: attempting DisplayP3 or ICCProfile conversion without ICC transform engine must raise ColorProfileError
-    p3_caught: bool = False
-    try:
-        convert_color_space(src, ColorSpace.DISPLAY_P3)
-    except ColorProfileError:
-        p3_caught = True
-    nox.test.assert_true(p3_caught, "DisplayP3 conversion raises ColorProfileError without ICC engine")
+    # Wide-gamut sRGB -> DisplayP3 -> sRGB conversion via pure-NOX ICC engine
+    p3_img: Image = convert_color_space(src, ColorSpace.DISPLAY_P3)
+    nox.test.assert_true(p3_img.color_space == ColorSpace.DISPLAY_P3, "converted to DISPLAY_P3")
+    p3_back: Image = convert_color_space(p3_img, ColorSpace.SRGB)
+    nox.test.assert_true(abs(p3_back.get_pixel(0, 0).r - 128) <= 2, "sRGB -> DisplayP3 -> sRGB accuracy")
 
     icc_caught: bool = False
     try:
         convert_color_space(src, ColorSpace.ICC_PROFILE)
     except ColorProfileError:
         icc_caught = True
-    nox.test.assert_true(icc_caught, "ICCProfile conversion raises ColorProfileError without ICC engine")
+    nox.test.assert_true(icc_caught, "generic ICC_PROFILE target raises ColorProfileError without explicit destination profile")
 
     unknown_img: Image = src.clone()
     unknown_img.color_space = ColorSpace.UNKNOWN

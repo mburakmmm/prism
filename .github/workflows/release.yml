@@ -70,6 +70,7 @@ jobs:
           noxc check --profile freestanding core/limits.nox
           noxc check --profile freestanding core/pixel.nox
           noxc check --profile freestanding core/color.nox
+          noxc check --profile freestanding core/icc.nox
           noxc check --profile freestanding core/metadata.nox
           noxc check --profile freestanding core/options.nox
           noxc check --profile freestanding core/storage.nox

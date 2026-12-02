@@ -1,7 +1,7 @@
 # Prism Public API Reference & SemVer 1.0.0 Contract
 
 > **Stable Entry Point:** [`prism.nox`](../prism.nox)  
-> **Active Version:** `1.1.0` (`PRISM_VERSION`)  
+> **Active Version:** `1.2.0` (`PRISM_VERSION`)  
 > **Compatibility Policy:** Semantic Versioning (`MAJOR.MINOR.PATCH`)
 
 ---
@@ -20,7 +20,7 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 
 - **Images & Views (`core/image.nox`):** `Image` (immutable), `MutableImage`, `ImageView` (zero-copy parent-retained view), `new_image(w, h, pixel)`, `new_image_with_format(w, h, fmt, pixel, limits)`.
 - **High Bit-Depth & HDR (`core/hdr.nox`):** `Pixel16`, `PixelF32`, `Image16` (`GRAY16`, `RGB16`, `RGBA16`), `ImageF32` (`RGBAF32`), `scale_exposure`, `apply_exposure`, `tonemap_reinhard`.
-- **Pixel & Color Enums (`core/pixel.nox`):** `Pixel`, `PixelFormat`, `ColorSpace` (`SRGB`, `LINEAR_SRGB`, `DISPLAY_P3`, `UNKNOWN`), `AlphaMode` (`OPAQUE`, `STRAIGHT`, `PREMULTIPLIED`).
+- **Pixel & Color Enums (`core/pixel.nox`):** `Pixel`, `PixelFormat`, `ColorSpace` (`SRGB`, `LINEAR_SRGB`, `DISPLAY_P3`, `ADOBE_RGB`, `REC2020`, `UNKNOWN`, `ICC_PROFILE`), `AlphaMode` (`OPAQUE`, `STRAIGHT`, `PREMULTIPLIED`).
 - **Resource Budgets & Checked Math (`core/limits.nox`):** `ResourceLimits` (`default()`, `strict_server()`, `constrained_wasm()`), `checked_add`, `checked_sub`, `checked_mul`, `checked_stride`, `checked_buffer_size`.
 - **Typed Error Hierarchy (`core/errors.nox`):** `PrismError` base class + `DimensionError`, `ResourceLimitError`, `CorruptDataError`, `UnsupportedFormatError`, `UnsupportedPixelFormatError`, `DecodeError`, `EncodeError`, `ImageIOError`, `ColorProfileError`, `InvalidImageError`, `PipelineError`, `CodecUnavailableError`, `NativeAdapterError`.
 
@@ -28,7 +28,7 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 
 ## 3. Color, Alpha & Metadata Hygiene
 
-- **Color & Alpha (`core/color.nox`):** `clamp_u8`, `srgb_to_linear_channel`, `linear_to_srgb_channel`, `convert_color_space`, `premultiply_pixel`, `unpremultiply_pixel`, `image_to_premultiplied`, `image_to_straight`, `blend_source_over_straight`, `blend_source_over_linear`, `blend_images_source_over`.
+- **Color, ICC & Alpha (`core/color.nox`, `core/icc.nox`):** `clamp_u8`, `srgb_to_linear_channel`, `linear_to_srgb_channel`, `convert_color_space`, `premultiply_pixel`, `unpremultiply_pixel`, `image_to_premultiplied`, `image_to_straight`, `blend_source_over_straight`, `blend_source_over_linear`, `blend_images_source_over`, `Mat3x3`, `IccTrc`, `IccProfile`, `bradford_adapt_matrix`, `parse_icc_profile`, `build_minimal_icc_profile`, `transform_rgb_f32_icc`, `convert_image_icc`, `cmyk_pixel_to_rgb`, `convert_cmyk_buffer_to_image`.
 - **Metadata & EXIF (`core/metadata.nox`):** `ImageInfo`, `ImageMetadata`, `ExifSummary`, `parse_exif_buffer`, `build_minimal_exif_orientation`, `sanitize_exif_buffer`, `strip_private_metadata_from_image_meta`.
 
 ---

@@ -13,10 +13,10 @@
 | **PPM** | `P6` + whitespace | Yes | Yes (8-bit RGB) | Yes |
 | **PGM** | `P5` + whitespace | Yes | Yes (8-bit Gray) | Yes |
 | **BMP** | `42 4D` (`BM`) | Yes | Yes (24/32-bit BI_RGB) | Yes |
-| **PNG** | `89 50 4E 47 0D 0A 1A 0A` | Yes | Yes (8-bit & 16-bit `decode_png16`, Adam7) | Yes (8-bit) |
+| **PNG** | `89 50 4E 47 0D 0A 1A 0A` | Yes | Yes (8-bit & 16-bit `decode_png16`, Adam7, APNG) | Yes (8-bit, 16-bit `encode_png16`, APNG) |
 | **GIF** | `GIF87a` / `GIF89a` | Yes | Yes (still & animated LZW) | Yes (GIF89a) |
 | **JPEG** | `FF D8 FF` | Yes (`probe_jpeg`) | Opt-in C ABI | Opt-in C ABI |
-| **WebP** | `RIFF....WEBP` | Yes (`probe_webp`) | Opt-in C ABI | Opt-in C ABI |
+| **WebP** | `RIFF....WEBP` | Yes (`probe_webp`, `probe_webp_animation`) | Opt-in C ABI | Opt-in C ABI |
 | **TIFF** | `II*\0` / `MM\0*` | Yes (`probe_tiff`) | Opt-in C ABI | Opt-in C ABI |
 
 ---

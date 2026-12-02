@@ -35,7 +35,7 @@ def test_cli_subcommands_and_guards() -> None:
 
     r_ver: CliResult = run_cli(["--version"])
     nox.test.assert_eq_int(r_ver.exit_code, 0, "cli version exit 0")
-    nox.test.assert_true(nox.strings.contains(r_ver.stdout, "1.0.0"), "cli version 1.0.0")
+    nox.test.assert_true(nox.strings.contains(r_ver.stdout, "1.1.0"), "cli version 1.1.0")
 
     r_info: CliResult = run_cli(["info", in_png])
     nox.test.assert_eq_int(r_info.exit_code, 0, "cli info exit 0")
@@ -160,8 +160,8 @@ def test_nyx_aether_ember_aura_adapters() -> None:
     nox.test.assert_true(not bad_accept_resp.ok and bad_accept_resp.error_code == AetherMediaErrorCode.UNSUPPORTED_MEDIA_TYPE, "aether maps unsupported Accept to 415")
 
     # Ember idempotency & confined job
-    k1: str = compute_ember_idempotency_key(png_buf, "thumb:8x8", "1.0.0")
-    k2: str = compute_ember_idempotency_key(png_buf, "thumb:8x8", "1.0.0")
+    k1: str = compute_ember_idempotency_key(png_buf, "thumb:8x8", "1.1.0")
+    k2: str = compute_ember_idempotency_key(png_buf, "thumb:8x8", "1.1.0")
     nox.test.assert_eq_str(k1, k2, "ember idempotency key deterministic")
     save_image(src, nyx_dir + "/in.png", EncodeOptions.overwrite_atomic())
     ejob: EmberImageJob = EmberImageJob("j1", nyx_dir, "in.png", "out.bmp", "bmp", 8, 8, "thumb")

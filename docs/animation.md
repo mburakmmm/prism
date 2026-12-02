@@ -1,6 +1,6 @@
 # Prism Animation & Timeline Engine
 
-> **Modules:** `animation/frame.nox`, `animation/timeline.nox`, `animation/gif.nox`, `codecs/gif.nox`
+> **Modules:** `animation/frame.nox`, `animation/timeline.nox`, `animation/gif.nox`, `animation/apng.nox`, `codecs/gif.nox`
 
 ---
 

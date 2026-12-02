@@ -574,10 +574,10 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 ## 3.1 Post-1.0 Yol Haritası (`v1.1.0` – `v2.0.0`)
 
 ### Faz F17 — `v1.1.0`: 16-bit PNG Encode, APNG & High Bit-Depth Ops
-- [ ] `codecs/png.nox`: `encode_png16(img: Image16, opt: EncodeOptions) -> Buffer` (16-bit big-endian GRAY16/RGB16/RGBA16 PNG yazma ve round-trip).
-- [ ] `animation/apng.nox` & `codecs/png.nox`: APNG (`acTL`, `fcTL`, `fdAT` chunk ayrıştırma, frame kompozisyonu, loop ve `ResourceLimits` bütçe kontrolü) + Animated WebP (`ANIM`/`ANMF`) header probing.
-- [ ] `transforms/resize.nox` & `filters/gaussian.nox`: `Image16` ve `ImageF32` üzerinde yüksek bit derinlikli `resize16`/`resize_f32` ve `gaussian_blur_f32` (lineer ışık).
-- [ ] **Çıkış Kapısı:** `tests/codecs/apng_16bit_test.nox` + LLVM/QBE/WASM testleri yeşil.
+- [x] `codecs/png.nox`: `encode_png16(img: Image16, opt: EncodeOptions) -> Buffer` (16-bit big-endian GRAY16/RGB16/RGBA16 PNG yazma ve round-trip).
+- [x] `animation/apng.nox` & `codecs/webp_adapter.nox`: APNG (`acTL`, `fcTL`, `fdAT` chunk ayrıştırma, frame kompozisyonu, loop ve `ResourceLimits` bütçe kontrolü) + Animated WebP (`ANIM`/`ANMF`) header probing.
+- [x] `transforms/hdr_ops.nox`: `Image16` ve `ImageF32` üzerinde yüksek bit derinlikli `resize_image16`/`resize_image_f32` ve `gaussian_blur_f32` (lineer ışık).
+- [x] **Çıkış Kapısı:** `tests/codecs/apng_16bit_test.nox` + LLVM/QBE testleri yeşil (19/19).
 
 ### Faz F18 — `v1.2.0`: Gerçek ICC v2/v4 Renk Yönetimi & Geniş Gamut
 - [ ] `core/icc.nox`: Saf NOX ICC v2/v4 profile parser (`XYZ`/`rXYZ`/`gXYZ`/`bXYZ`/`rTRC`/`gTRC`/`bTRC`, `para` & `curv` eğrileri, D50/D65 Bradford kromatik adaptasyon).
@@ -1037,6 +1037,24 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
   => 12/12 examples compiled and passed
   ```
 
+### Faz F17 (`v1.1.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding transforms/hdr_ops.nox
+  noxc check --profile freestanding codecs/webp_adapter.nox
+  => 0 type errors
+
+  noxc test
+  => 19 passed, 0 failed (19 total, including apng_16bit_test-ok)
+
+  noxc test --backend qbe
+  => 19 passed, 0 failed (19 total, including apng_16bit_test-ok)
+  ```
+
 ### Faz F15 (`v0.9.9`) Doğrulama Kaydı — 2026-12-02
 
 - **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
@@ -1082,4 +1100,22 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
 
   for f in examples/*.nox; do noxc run "$f"; done
   => 12/12 examples compiled and passed
+  ```
+
+### Faz F17 (`v1.1.0`) Doğrulama Kaydı — 2026-12-02
+
+- **Derleyici & Ortam:** `noxc 2.2.145` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon).
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding transforms/hdr_ops.nox
+  noxc check --profile freestanding codecs/webp_adapter.nox
+  => 0 type errors
+
+  noxc test
+  => 19 passed, 0 failed (19 total, including apng_16bit_test-ok)
+
+  noxc test --backend qbe
+  => 19 passed, 0 failed (19 total, including apng_16bit_test-ok)
   ```

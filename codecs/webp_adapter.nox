@@ -5,7 +5,27 @@ from core.metadata import ImageInfo, ImageMetadata
 from core.options import DecodeOptions, EncodeOptions
 from core.pixel import AlphaMode, ColorSpace, PixelFormat
 
-__all__: list[str] = ["is_native_webp_available", "validate_webp_encode_options", "probe_webp", "decode_webp", "encode_webp"]
+__all__: list[str] = ["WebpAnimationProbe", "is_native_webp_available", "validate_webp_encode_options", "probe_webp", "probe_webp_animation", "decode_webp", "encode_webp"]
+
+class WebpAnimationProbe:
+    """Probed animated WebP RIFF metadata (VP8X/ANIM/ANMF) without full pixel decoding."""
+
+    width: int
+    height: int
+    has_alpha: bool
+    is_animated: bool
+    frame_count: int
+    loop_count: int
+    total_duration_ms: int
+
+    def __init__(self, width: int, height: int, has_alpha: bool, is_animated: bool, frame_count: int, loop_count: int, total_duration_ms: int) -> None:
+        self.width = width
+        self.height = height
+        self.has_alpha = has_alpha
+        self.is_animated = is_animated
+        self.frame_count = frame_count
+        self.loop_count = loop_count
+        self.total_duration_ms = total_duration_ms
 
 def is_native_webp_available() -> bool:
     """Return True if the optional native WebP C ABI backend is linked in this build."""
@@ -84,7 +104,76 @@ def probe_webp(data: Buffer, opt: DecodeOptions) -> ImageInfo:
         amode = AlphaMode.STRAIGHT
 
     opt.limits.validate_dimensions(w, h, fmt.bytes_per_pixel())
-    return ImageInfo(w, h, fmt, ColorSpace.SRGB, amode, 1, "WEBP", ImageMetadata.default())
+    frame_count: int = 1
+    if c0 == 86 and c1 == 80 and c2 == 56 and c3 == 88 and int(data.get(20)) & 2 != 0:
+        anim_probe: WebpAnimationProbe = probe_webp_animation(data, opt)
+        frame_count = anim_probe.frame_count
+    return ImageInfo(w, h, fmt, ColorSpace.SRGB, amode, frame_count, "WEBP", ImageMetadata.default())
+
+def probe_webp_animation(data: Buffer, opt: DecodeOptions) -> WebpAnimationProbe:
+    """Walk RIFF chunks of a WebP stream to inspect VP8X/ANIM/ANMF frame count, loop count, and total duration."""
+    opt.limits.validate_input_size(data.len())
+    total: int = data.len()
+    if total < 20:
+        raise CorruptDataError("WebP data is too short (< 20 bytes)")
+    if int(data.get(0)) != 82 or int(data.get(1)) != 73 or int(data.get(2)) != 70 or int(data.get(3)) != 70:
+        raise CorruptDataError("invalid WebP RIFF signature")
+    if int(data.get(8)) != 87 or int(data.get(9)) != 69 or int(data.get(10)) != 66 or int(data.get(11)) != 80:
+        raise CorruptDataError("invalid WebP FOURCC signature")
+
+    c0: int = int(data.get(12))
+    c1: int = int(data.get(13))
+    c2: int = int(data.get(14))
+    c3: int = int(data.get(15))
+    if not (c0 == 86 and c1 == 80 and c2 == 56 and c3 == 88):
+        static_info: ImageInfo = probe_webp(data, opt)
+        return WebpAnimationProbe(static_info.width, static_info.height, static_info.pixel_format.has_alpha(), False, 1, 0, 0)
+
+    if total < 30:
+        raise CorruptDataError("truncated WebP VP8X extended header")
+    flags: int = int(data.get(20))
+    has_alpha: bool = flags & 16 != 0
+    is_anim: bool = flags & 2 != 0
+    w: int = _u24_le(data, 24) + 1
+    h: int = _u24_le(data, 27) + 1
+    bpp: int = 3
+    if has_alpha:
+        bpp = 4
+    opt.limits.validate_dimensions(w, h, bpp)
+    if not is_anim:
+        return WebpAnimationProbe(w, h, has_alpha, False, 1, 0, 0)
+
+    loop_count: int = 0
+    frame_count: int = 0
+    total_ms: int = 0
+    pos: int = 30
+    while pos + 8 <= total:
+        t0: int = int(data.get(pos))
+        t1: int = int(data.get(pos + 1))
+        t2: int = int(data.get(pos + 2))
+        t3: int = int(data.get(pos + 3))
+        chunk_len: int = _u32_le(data, pos + 4)
+        if chunk_len > opt.limits.max_chunk_bytes or pos + 8 + chunk_len > total:
+            raise CorruptDataError("truncated or oversized WebP RIFF chunk")
+        # "ANIM" (65, 78, 73, 77)
+        if t0 == 65 and t1 == 78 and t2 == 73 and t3 == 77:
+            if chunk_len < 6:
+                raise CorruptDataError("truncated WebP ANIM chunk")
+            loop_count = _u16_le(data, pos + 8 + 4)
+        # "ANMF" (65, 78, 77, 70)
+        elif t0 == 65 and t1 == 78 and t2 == 77 and t3 == 70:
+            if chunk_len < 16:
+                raise CorruptDataError("truncated WebP ANMF chunk")
+            dur: int = _u24_le(data, pos + 8 + 12)
+            frame_count += 1
+            total_ms += dur
+            opt.limits.validate_frames(frame_count, w, h, bpp)
+        padded: int = chunk_len + (chunk_len & 1)
+        pos = pos + 8 + padded
+
+    if frame_count <= 0:
+        raise CorruptDataError("animated WebP VP8X missing ANMF frames")
+    return WebpAnimationProbe(w, h, has_alpha, True, frame_count, loop_count, total_ms)
 
 def decode_webp(data: Buffer, opt: DecodeOptions) -> Image:
     """Validate WebP headers/limits in pure Nox and invoke the optional native WebP decoder when linked."""

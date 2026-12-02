@@ -1,7 +1,7 @@
 # Prism Public API Reference & SemVer 1.0.0 Contract
 
 > **Stable Entry Point:** [`prism.nox`](../prism.nox)  
-> **Active Version:** `1.0.0` (`PRISM_VERSION`)  
+> **Active Version:** `1.1.0` (`PRISM_VERSION`)  
 > **Compatibility Policy:** Semantic Versioning (`MAJOR.MINOR.PATCH`)
 
 ---
@@ -39,7 +39,7 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 - **Codec Sniffing & Registry (`codecs/sniff.nox`, `codecs/registry.nox`):** `ImageFormat`, `sniff_format`, `format_from_extension`, `format_from_name`, `CodecCapability`, `list_codec_capabilities`, `is_format_decode_supported`, `is_format_encode_supported`.
 - **Format-Specific Pure-NOX Codecs:**
   - PPM / PGM / BMP: `probe_ppm`/`decode_ppm`/`encode_ppm`, `probe_pgm`/`decode_pgm`/`encode_pgm`, `probe_bmp`/`decode_bmp`/`encode_bmp`.
-  - PNG & Zlib/DEFLATE: `probe_png`, `decode_png`, `decode_png16`, `encode_png`, `paeth_predictor`, `zlib_compress`, `zlib_decompress`, `crc32_bytes`, `adler32_bytes`.
+  - PNG & Zlib/DEFLATE: `probe_png`, `decode_png`, `decode_png16`, `encode_png`, `encode_png16`, `paeth_predictor`, `zlib_compress`, `zlib_decompress`, `crc32_bytes`, `adler32_bytes`.
   - GIF: `probe_gif`, `decode_gif`, `decode_gif_animation`, `encode_gif`, `encode_gif_animation`, `gif_lzw_compress`, `gif_lzw_decompress`.
   - Opt-in Native Probers & Shims: `probe_jpeg`/`decode_jpeg`/`encode_jpeg`, `probe_webp`/`decode_webp`/`encode_webp`, `probe_tiff`/`decode_tiff`/`encode_tiff`, `is_native_*_available()`.
 
@@ -47,7 +47,7 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 
 ## 5. Geometry, Filters, Compositing & Drawing
 
-- **Transforms (`transforms/*`):** `crop_image`, `crop_with_policy` (`CropBoundsPolicy`), `pad_image`, `pad_with_mode` (`BorderMode`), `flip_horizontal`, `flip_vertical`, `transpose`, `transverse`, `rotate90`/`180`/`270`, `rotate_arbitrary`, `apply_exif_orientation`, `normalize_orientation`, `ResampleFilter`, `ResizeFit`, `ResizeOptions`, `resize_exact`, `resize_image`, `resize_with_options`, `thumbnail`, `AffineMatrix2D`, `affine_transform`.
+- **Transforms (`transforms/*`):** `crop_image`, `crop_with_policy` (`CropBoundsPolicy`), `pad_image`, `pad_with_mode` (`BorderMode`), `flip_horizontal`, `flip_vertical`, `transpose`, `transverse`, `rotate90`/`180`/`270`, `rotate_arbitrary`, `apply_exif_orientation`, `normalize_orientation`, `ResampleFilter`, `ResizeFit`, `ResizeOptions`, `resize_exact`, `resize_image`, `resize_with_options`, `thumbnail`, `AffineMatrix2D`, `affine_transform`, `resize_image16`, `resize_image_f32`, `gaussian_blur_f32`.
 - **Filters & Analysis (`filters/*`):** `convolve`, `box_blur`, `gaussian_blur`, `sharpen`, `unsharp_mask`, `sobel`, `prewitt`, `laplacian`, `emboss`, `median_filter`, `erode`, `dilate`, `morphology_open`, `morphology_close`, `grayscale`, `invert`, `threshold`, `posterize`, `solarize`, `brightness`, `contrast`, `saturation`, `gamma_correct`, `apply_lut`, `split_channels`, `merge_channels`, `sepia`, `pixelate`, `vignette`, `histogram_equalize`, `clahe`, `canny_edges`, `DitherMode`, `build_median_cut_palette`, `quantize_with_palette`, `quantize_image`, `image_mse`, `image_mae`, `image_psnr`, `image_ssim`, `average_hash`, `difference_hash`.
 - **Composite & Draw (`composite/*`, `draw/*`):** `PorterDuffMode`, `composite_porter_duff`, `BlendMode`, `blend_images`, `Layer`, `composite_layers`, `paste_image`, `apply_mask`, `masked_composite`, `Canvas`, `Point2D`, `draw_line_bresenham`, `draw_line_aa`, `flood_fill`, `draw_rect`, `fill_rect`, `draw_rounded_rect`, `fill_rounded_rect`, `draw_circle`, `fill_circle`, `draw_ellipse`, `fill_ellipse`, `draw_polygon`, `fill_polygon`, `draw_quadratic_bezier`, `draw_cubic_bezier`, `TextAlign`, `TextMetrics`, `measure_text`, `draw_text`.
 
@@ -55,6 +55,6 @@ Starting with `v1.0.0`, all symbols re-exported from [`prism.nox`](../prism.nox)
 
 ## 6. Animation, Pipeline, Streaming, CLI & Ecosystem Adapters
 
-- **Animation (`animation/*`):** `DisposalMethod`, `FrameBlend`, `Frame`, `Animation`, `Timeline`, `render_animation_frames`, `render_gif_frames`, `normalize_frame_delay_ms`.
+- **Animation (`animation/*`):** `DisposalMethod`, `FrameBlend`, `Frame`, `Animation`, `Timeline`, `render_animation_frames`, `render_gif_frames`, `normalize_frame_delay_ms`, `probe_apng_frame_count`, `decode_apng_animation`, `encode_apng_animation`, `render_apng_frames`.
 - **Pipeline, Streaming & Parallel (`pipeline/*`):** `PipelineNode`, `PipelineGraph`, `ExecutionPlan`, `optimize_pipeline`, `execute_graph_eager`, `execute_plan`, `execute_pipeline`, `execute_pipeline_cached`, `PlanCache`, `execute_tiled_node`, `StreamImageReader`, `StreamImageWriter`, `SpillManager`, `execute_tiled_node_parallel`, `execute_pipeline_parallel`, `BatchProcessor`, `BatchResult`, `process_batch_images`.
 - **CLI & Ecosystem (`cli/*`, `adapters/*`):** `CliCommand`, `CliArgs`, `CliResult`, `parse_cli_args`, `run_cli`, `NyxUploadPolicy`, `NyxUploadedImage`, `validate_and_decode_upload`, `generate_responsive_variants`, `create_avatar_variant`, `save_upload_confined`, `AetherMediaErrorCode`, `AetherImageRequest`, `AetherImageResponse`, `handle_aether_image_request`, `EmberImageJob`, `EmberJobResult`, `execute_ember_job`, `AuraSurfaceBuffer`, `image_to_aura_surface`, `aura_surface_to_image`, `build_aura_preview`, `HttpFetchPolicy`, `validate_remote_image_url`, `fetch_remote_image_bytes`, `fetch_remote_image`.

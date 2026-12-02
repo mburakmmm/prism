@@ -1,0 +1,196 @@
+import nox.mathx
+from core.errors import DimensionError
+from core.hdr import Image16, ImageF32, Pixel16, PixelF32
+from filters.gaussian import gaussian_kernel_1d
+from transforms.resample import require_finite_float
+
+__all__: list[str] = ["resize_image16", "resize_image_f32", "gaussian_blur_f32"]
+
+
+def _clamp_u16(v: int) -> int:
+    if v < 0:
+        return 0
+    if v > 65535:
+        return 65535
+    return v
+
+
+def _clamp_coord(c: int, max_v: int) -> int:
+    if c < 0:
+        return 0
+    if c >= max_v:
+        return max_v - 1
+    return c
+
+
+def resize_image16(img: Image16, dst_w: int, dst_h: int) -> Image16:
+    """Bilinearly resize a 16-bit Image16 (GRAY16/RGB16/RGBA16) with alpha-safe color weighting."""
+    if dst_w <= 0 or dst_h <= 0:
+        raise DimensionError("resize_image16 dimensions must be positive")
+    out: Image16 = Image16.create(dst_w, dst_h, img.pixel_format, Pixel16.transparent(), img.limits)
+    src_w: int = img.width
+    src_h: int = img.height
+    scale_x: float = float(src_w) / float(dst_w)
+    scale_y: float = float(src_h) / float(dst_h)
+
+    y: int = 0
+    while y < dst_h:
+        sy_f: float = (float(y) + 0.5) * scale_y - 0.5
+        y0: int = int(nox.mathx.floor(sy_f))
+        wy: float = sy_f - float(y0)
+        y1: int = y0 + 1
+        cy0: int = _clamp_coord(y0, src_h)
+        cy1: int = _clamp_coord(y1, src_h)
+
+        x: int = 0
+        while x < dst_w:
+            sx_f: float = (float(x) + 0.5) * scale_x - 0.5
+            x0: int = int(nox.mathx.floor(sx_f))
+            wx: float = sx_f - float(x0)
+            x1: int = x0 + 1
+            cx0: int = _clamp_coord(x0, src_w)
+            cx1: int = _clamp_coord(x1, src_w)
+
+            p00: Pixel16 = img.get_pixel(cx0, cy0)
+            p10: Pixel16 = img.get_pixel(cx1, cy0)
+            p01: Pixel16 = img.get_pixel(cx0, cy1)
+            p11: Pixel16 = img.get_pixel(cx1, cy1)
+
+            w00: float = (1.0 - wx) * (1.0 - wy)
+            w10: float = wx * (1.0 - wy)
+            w01: float = (1.0 - wx) * wy
+            w11: float = wx * wy
+
+            if img.pixel_format.has_alpha():
+                a00: float = float(p00.a) * w00
+                a10: float = float(p10.a) * w10
+                a01: float = float(p01.a) * w01
+                a11: float = float(p11.a) * w11
+                wa: float = a00 + a10 + a01 + a11
+                out_a: int = _clamp_u16(int(nox.mathx.floor(wa + 0.5)))
+                if wa <= 0.0001:
+                    out.set_pixel(x, y, Pixel16.rgba(0, 0, 0, 0))
+                else:
+                    rr: int = _clamp_u16(int(nox.mathx.floor((float(p00.r) * a00 + float(p10.r) * a10 + float(p01.r) * a01 + float(p11.r) * a11) / wa + 0.5)))
+                    gg: int = _clamp_u16(int(nox.mathx.floor((float(p00.g) * a00 + float(p10.g) * a10 + float(p01.g) * a01 + float(p11.g) * a11) / wa + 0.5)))
+                    bb: int = _clamp_u16(int(nox.mathx.floor((float(p00.b) * a00 + float(p10.b) * a10 + float(p01.b) * a01 + float(p11.b) * a11) / wa + 0.5)))
+                    out.set_pixel(x, y, Pixel16.rgba(rr, gg, bb, out_a))
+            else:
+                rr2: int = _clamp_u16(int(nox.mathx.floor(float(p00.r) * w00 + float(p10.r) * w10 + float(p01.r) * w01 + float(p11.r) * w11 + 0.5)))
+                gg2: int = _clamp_u16(int(nox.mathx.floor(float(p00.g) * w00 + float(p10.g) * w10 + float(p01.g) * w01 + float(p11.g) * w11 + 0.5)))
+                bb2: int = _clamp_u16(int(nox.mathx.floor(float(p00.b) * w00 + float(p10.b) * w10 + float(p01.b) * w01 + float(p11.b) * w11 + 0.5)))
+                out.set_pixel(x, y, Pixel16.rgba(rr2, gg2, bb2, 65535))
+            x += 1
+        y += 1
+
+    out.color_space = img.color_space
+    out.metadata = img.metadata.clone()
+    return out
+
+
+def resize_image_f32(img: ImageF32, dst_w: int, dst_h: int) -> ImageF32:
+    """Bilinearly resize a float32 HDR ImageF32 without clamping highlights above 1.0."""
+    if dst_w <= 0 or dst_h <= 0:
+        raise DimensionError("resize_image_f32 dimensions must be positive")
+    out: ImageF32 = ImageF32.create(dst_w, dst_h, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), img.limits)
+    src_w: int = img.width
+    src_h: int = img.height
+    scale_x: float = float(src_w) / float(dst_w)
+    scale_y: float = float(src_h) / float(dst_h)
+
+    y: int = 0
+    while y < dst_h:
+        sy_f: float = (float(y) + 0.5) * scale_y - 0.5
+        y0: int = int(nox.mathx.floor(sy_f))
+        wy: float = sy_f - float(y0)
+        cy0: int = _clamp_coord(y0, src_h)
+        cy1: int = _clamp_coord(y0 + 1, src_h)
+
+        x: int = 0
+        while x < dst_w:
+            sx_f: float = (float(x) + 0.5) * scale_x - 0.5
+            x0: int = int(nox.mathx.floor(sx_f))
+            wx: float = sx_f - float(x0)
+            cx0: int = _clamp_coord(x0, src_w)
+            cx1: int = _clamp_coord(x0 + 1, src_w)
+
+            p00: PixelF32 = img.get_pixel(cx0, cy0)
+            p10: PixelF32 = img.get_pixel(cx1, cy0)
+            p01: PixelF32 = img.get_pixel(cx0, cy1)
+            p11: PixelF32 = img.get_pixel(cx1, cy1)
+
+            w00: float = (1.0 - wx) * (1.0 - wy)
+            w10: float = wx * (1.0 - wy)
+            w01: float = (1.0 - wx) * wy
+            w11: float = wx * wy
+
+            rr: float = p00.r * w00 + p10.r * w10 + p01.r * w01 + p11.r * w11
+            gg: float = p00.g * w00 + p10.g * w10 + p01.g * w01 + p11.g * w11
+            bb: float = p00.b * w00 + p10.b * w10 + p01.b * w01 + p11.b * w11
+            aa: float = p00.a * w00 + p10.a * w10 + p01.a * w01 + p11.a * w11
+            out.set_pixel(x, y, PixelF32.rgba(rr, gg, bb, aa))
+            x += 1
+        y += 1
+
+    out.color_space = img.color_space
+    out.metadata = img.metadata.clone()
+    return out
+
+
+def gaussian_blur_f32(img: ImageF32, sigma: float, radius: int) -> ImageF32:
+    """2-pass separable Gaussian blur in float32 HDR space, preserving values > 1.0."""
+    require_finite_float(sigma, "sigma")
+    weights: list[float] = gaussian_kernel_1d(sigma, radius)
+    r: int = (len(weights) - 1) // 2
+    w: int = img.width
+    h: int = img.height
+
+    horiz: ImageF32 = ImageF32.create(w, h, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), img.limits)
+    y: int = 0
+    while y < h:
+        x: int = 0
+        while x < w:
+            sr: float = 0.0
+            sg: float = 0.0
+            sb: float = 0.0
+            sa: float = 0.0
+            k: int = -r
+            while k <= r:
+                wt: float = weights[k + r]
+                sx: int = _clamp_coord(x + k, w)
+                px: PixelF32 = img.get_pixel(sx, y)
+                sr += px.r * wt
+                sg += px.g * wt
+                sb += px.b * wt
+                sa += px.a * wt
+                k += 1
+            horiz.set_pixel(x, y, PixelF32.rgba(sr, sg, sb, sa))
+            x += 1
+        y += 1
+
+    out: ImageF32 = ImageF32.create(w, h, PixelF32.rgba(0.0, 0.0, 0.0, 0.0), img.limits)
+    y = 0
+    while y < h:
+        x = 0
+        while x < w:
+            sr2: float = 0.0
+            sg2: float = 0.0
+            sb2: float = 0.0
+            sa2: float = 0.0
+            k2: int = -r
+            while k2 <= r:
+                wt2: float = weights[k2 + r]
+                sy: int = _clamp_coord(y + k2, h)
+                px2: PixelF32 = horiz.get_pixel(x, sy)
+                sr2 += px2.r * wt2
+                sg2 += px2.g * wt2
+                sb2 += px2.b * wt2
+                sa2 += px2.a * wt2
+                k2 += 1
+            out.set_pixel(x, y, PixelF32.rgba(sr2, sg2, sb2, sa2))
+            x += 1
+        y += 1
+
+    out.color_space = img.color_space
+    out.metadata = img.metadata.clone()
+    return out

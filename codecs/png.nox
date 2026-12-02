@@ -14,7 +14,7 @@ from core.pixel import AlphaMode, ColorSpace, Pixel, PixelFormat
 from core.storage import PixelStorage
 from transforms.rotate import apply_exif_orientation
 
-__all__: list[str] = ["paeth_predictor", "probe_png", "decode_png", "decode_png16", "encode_png", "save_png", "open_png"]
+__all__: list[str] = ["paeth_predictor", "probe_png", "decode_png", "decode_png16", "encode_png", "encode_png16", "save_png", "open_png"]
 
 def paeth_predictor(a: int, b: int, c: int) -> int:
     """RFC 2083 section 6.6 Paeth scanline predictor."""
@@ -779,6 +779,67 @@ def encode_png(img: Image, opt: EncodeOptions) -> Buffer:
         _append_png_chunk(out_bytes, "tEXt", comment_buf)
 
     # IDAT and IEND chunks
+    _append_png_chunk(out_bytes, "IDAT", compressed_idat)
+    iend_buf: Buffer = Buffer(0)
+    _append_png_chunk(out_bytes, "IEND", iend_buf)
+
+    total_out: int = len(out_bytes)
+    opt.limits.validate_output_size(total_out)
+    final_buf: Buffer = Buffer(total_out)
+    k: int = 0
+    while k < total_out:
+        final_buf.set(k, out_bytes[k])
+        k = k + 1
+    return final_buf
+
+def encode_png16(img16: Image16, opt: EncodeOptions) -> Buffer:
+    """Encode an Image16 (GRAY16, RGB16, RGBA16) into a 16-bit big-endian PNG Buffer."""
+    w: int = img16.width
+    h: int = img16.height
+    fmt: PixelFormat = img16.pixel_format
+    color_type: int = 6
+    fbpp: int = 8
+    if fmt == PixelFormat.GRAY16:
+        color_type = 0
+        fbpp = 2
+    elif fmt == PixelFormat.RGB16:
+        color_type = 2
+        fbpp = 6
+    elif fmt == PixelFormat.RGBA16:
+        color_type = 6
+        fbpp = 8
+    else:
+        raise UnsupportedPixelFormatError("encode_png16 requires GRAY16, RGB16, or RGBA16 (got " + fmt.name() + ")")
+
+    opt.limits.validate_dimensions(w, h, fbpp)
+    row_bytes: int = checked_mul(w, fbpp)
+    total_raw: int = checked_mul(h, row_bytes)
+    raw_pixels: Buffer = Buffer(total_raw)
+    raw_pixels.copy_from(img16.data)
+
+    filtered_scanlines: Buffer = _filter_scanlines_adaptive(raw_pixels, h, row_bytes, fbpp)
+    compressed_idat: Buffer = zlib_compress(filtered_scanlines)
+
+    out_bytes: list[u8] = [u8(137), u8(80), u8(78), u8(71), u8(13), u8(10), u8(26), u8(10)]
+    ihdr_buf: Buffer = Buffer(13)
+    ihdr_w: BinaryWriter = BinaryWriter(ihdr_buf)
+    ihdr_w.write_u32_be(u32(w))
+    ihdr_w.write_u32_be(u32(h))
+    ihdr_w.write_u8(u8(16))
+    ihdr_w.write_u8(u8(color_type))
+    ihdr_w.write_u8(u8(0))
+    ihdr_w.write_u8(u8(0))
+    ihdr_w.write_u8(u8(0))
+    _append_png_chunk(out_bytes, "IHDR", ihdr_buf)
+
+    if img16.metadata.has_icc_profile and img16.metadata.icc_profile.len() > 0:
+        opt.limits.validate_metadata_size(img16.metadata.icc_profile.len())
+        _append_png_chunk(out_bytes, "iCCP", img16.metadata.icc_profile)
+    elif img16.color_space == ColorSpace.SRGB:
+        srgb_buf: Buffer = Buffer(1)
+        srgb_buf.set(0, u8(0))
+        _append_png_chunk(out_bytes, "sRGB", srgb_buf)
+
     _append_png_chunk(out_bytes, "IDAT", compressed_idat)
     iend_buf: Buffer = Buffer(0)
     _append_png_chunk(out_bytes, "IEND", iend_buf)

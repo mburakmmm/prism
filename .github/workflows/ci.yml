@@ -77,6 +77,7 @@ jobs:
           noxc check --profile freestanding transforms/rotate.nox
           noxc check --profile freestanding transforms/resample.nox
           noxc check --profile freestanding transforms/resize.nox
+          noxc check --profile freestanding transforms/hdr_ops.nox
           noxc check --profile freestanding transforms/affine.nox
           noxc check --profile freestanding transforms/geometry.nox
           noxc check --profile freestanding filters/enhance.nox

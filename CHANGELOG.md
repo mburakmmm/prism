@@ -2,6 +2,16 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [1.1.0] — 2026-12-02 (Phase F17 — 16-bit PNG Encode, APNG, Animated WebP Probe & HDR Ops)
+
+### Added
+
+- `codecs/png.nox`: `encode_png16(img16: Image16, opt: EncodeOptions) -> Buffer` supporting `GRAY16`, `RGB16`, and `RGBA16` 16-bit big-endian PNG encoding with adaptive scanline filtering and `iCCP`/`sRGB` support.
+- `animation/apng.nox`: Pure-NOX APNG engine (`probe_apng_frame_count`, `decode_apng_animation`, `encode_apng_animation`, `render_apng_frames`) with `acTL`/`fcTL`/`fdAT` sequence validation, disposal/blend mapping, and `ResourceLimits` enforcement.
+- `codecs/webp_adapter.nox`: `WebpAnimationProbe` and `probe_webp_animation` for inspecting `VP8X`/`ANIM`/`ANMF` frame counts, loop counts, and total durations in pure NOX.
+- `transforms/hdr_ops.nox`: Freestanding-compatible `resize_image16`, `resize_image_f32`, and `gaussian_blur_f32` preserving HDR float32 highlights above `1.0`.
+- `tests/codecs/apng_16bit_test.nox`: Unit and round-trip tests verified across LLVM and QBE (19/19 suites).
+
 ## [1.0.0] — 2026-12-02 (Phase F16 — Prism 1.0.0 Stable Release)
 
 ### Added

@@ -1,7 +1,7 @@
 # Prism Public API Reference & SemVer 1.0.0 Contract
 
 > **Stable Entry Point:** [`prism.nox`](../prism.nox)  
-> **Active Version:** `2.0.0` (`PRISM_VERSION`)  
+> **Active Version:** `2.1.0` (`PRISM_VERSION`)  
 > **Compatibility Policy:** Semantic Versioning (`MAJOR.MINOR.PATCH`)
 
 ---

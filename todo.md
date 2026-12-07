@@ -1247,3 +1247,32 @@ Bağımlılık sırası: `v0.0.1 (F0) -> v0.1.0 (F1) -> v0.2.0 (F2) -> v0.3.0 (F
   noxc sign register --key prism-release --label "Prism Official Release Key"
   => key 97b5d65d35b6fa92bd4627b44c37006a registered for @mburakmmm
   ```
+
+### Performans Optimizasyon Turu (`v2.1.0`) Doğrulama Kaydı — 2026-12-08
+
+- **Derleyici & Ortam:** `noxc 2.2.162` (`/Users/melihburakmemis/.nox-lang/bin/noxc`), macOS arm64 (Apple Silicon), Ed25519 key `97b5d65d35b6fa92bd4627b44c37006a`.
+- **Çalıştırılan Doğrulama Komutları ve Çıktıları:**
+  ```text
+  noxc check prism.nox
+  noxc check --strict-spawn-shared prism.nox
+  noxc check --profile freestanding core/color.nox
+  noxc check --profile freestanding core/image.nox
+  noxc check --profile freestanding transforms/resize.nox
+  noxc check --profile freestanding composite/layers.nox
+  noxc check --profile freestanding codecs/deflate.nox
+  noxc check --profile freestanding filters/enhance.nox
+  => 0 type errors
+
+  noxc test
+  => 25 passed, 0 failed (25 total)
+
+  noxc test --backend qbe
+  => 25 passed, 0 failed (25 total)
+
+  noxc run benchmarks/scripts/run_benchmarks.nox
+  => composite_layers_128x128_4layers p50_us=1303 (15.03x speedup vs v0.9.9)
+  => resize_lanczos3_128_to_64 p50_us=1162 (13.30x speedup vs v0.9.9)
+  => resize_bilinear_128_to_64 p50_us=515 (4.10x speedup vs v0.9.9)
+  => gaussian_blur_128x128_r2 p50_us=4967 (3.57x speedup vs v0.9.9)
+  => batch_8x64x64_process p50_us=8778 (2.50x speedup vs v0.9.9)
+  ```

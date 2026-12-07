@@ -4,7 +4,7 @@ from core.errors import DimensionError
 from core.image import Image
 from core.pixel import Pixel
 
-__all__: list[str] = ["ResampleFilter", "is_finite_float", "require_finite_float", "bicubic_weight", "sinc", "lanczos_weight", "sample_image_at", "sample_area_box"]
+__all__: list[str] = ["ResampleFilter", "is_finite_float", "require_finite_float", "bicubic_weight", "sinc", "lanczos_weight", "resample_kernel_weight", "sample_image_at", "sample_area_box"]
 
 enum ResampleFilter:
     NEAREST
@@ -86,7 +86,8 @@ def lanczos_weight(t: float, lobes: int) -> float:
         return 0.0
     return sinc(t) * sinc(t / r)
 
-def _kernel_weight(filter: ResampleFilter, dist: float) -> float:
+def resample_kernel_weight(filter: ResampleFilter, dist: float) -> float:
+    """Evaluate 1D separable resampling kernel weight at signed distance `dist`."""
     ad: float = nox.mathx.abs(dist)
     match filter:
         case ResampleFilter.BILINEAR:
@@ -103,6 +104,9 @@ def _kernel_weight(filter: ResampleFilter, dist: float) -> float:
             if ad < 0.5:
                 return 1.0
             return 0.0
+
+def _kernel_weight(filter: ResampleFilter, dist: float) -> float:
+    return resample_kernel_weight(filter, dist)
 
 def sample_image_at(img: Image, sx: float, sy: float, filter: ResampleFilter, alpha_safe: bool, linear_light: bool) -> Pixel:
     """Sample img at continuous source pixel coordinate (sx, sy) with clamped borders."""

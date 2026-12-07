@@ -1,4 +1,4 @@
-from nox.buffer import Buffer
+from nox.buffer import Buffer, Span
 from core.errors import DimensionError, InvalidImageError
 from core.limits import ResourceLimits, checked_add
 from core.metadata import ImageInfo, ImageMetadata
@@ -66,14 +66,19 @@ class ImageView:
 
     def to_image(self, lim: ResourceLimits) -> Image:
 
-        new_store: PixelStorage = PixelStorage.allocate(self.width, self.height, 0, self.store.pixel_format, Pixel.transparent(), lim)
+        fmt: PixelFormat = self.store.pixel_format
+        bpp: int = fmt.bytes_per_pixel()
+        row_bytes: int = self.width * bpp
+        x_byte_off: int = self.offset_x * bpp
+        new_store: PixelStorage = PixelStorage.allocate(self.width, self.height, 0, fmt, Pixel.transparent(), lim)
         y: int = 0
         while y < self.height:
-            x: int = 0
-            while x < self.width:
-                px: Pixel = self.get_pixel(x, y)
-                new_store.write_pixel(x, y, px)
-                x = x + 1
+            src_sp: Span = self.store.row_span(self.offset_y + y)
+            dst_sp: Span = new_store.row_span(y)
+            k: int = 0
+            while k < row_bytes:
+                dst_sp.set(k, src_sp.get(x_byte_off + k))
+                k = k + 1
             y = y + 1
         return Image(new_store, self.color_space, self.alpha_mode, ImageMetadata.default(), lim)
 
@@ -243,13 +248,52 @@ class Image:
     def convert_format(self, target_fmt: PixelFormat) -> Image:
 
         target_fmt.require_core_supported()
-        new_store: PixelStorage = PixelStorage.allocate(self.store.width, self.store.height, 0, target_fmt, Pixel.transparent(), self.limits)
+        if self.store.pixel_format == target_fmt:
+            return self.clone()
+        src_fmt: PixelFormat = self.store.pixel_format
+        w: int = self.store.width
+        h: int = self.store.height
+        new_store: PixelStorage = PixelStorage.allocate(w, h, 0, target_fmt, Pixel.transparent(), self.limits)
         y: int = 0
-        while y < self.store.height:
+        while y < h:
+            src_sp: Span = self.store.row_span(y)
+            dst_sp: Span = new_store.row_span(y)
             x: int = 0
-            while x < self.store.width:
-                px: Pixel = self.store.read_pixel(x, y)
-                new_store.write_pixel(x, y, px)
+            while x < w:
+                r: int = 0
+                g: int = 0
+                b: int = 0
+                a: int = 255
+                if src_fmt == PixelFormat.GRAY8:
+                    gv: int = int(src_sp.get(x))
+                    r = gv
+                    g = gv
+                    b = gv
+                elif src_fmt == PixelFormat.RGB8:
+                    so: int = x * 3
+                    r = int(src_sp.get(so))
+                    g = int(src_sp.get(so + 1))
+                    b = int(src_sp.get(so + 2))
+                else:
+                    so2: int = x * 4
+                    r = int(src_sp.get(so2))
+                    g = int(src_sp.get(so2 + 1))
+                    b = int(src_sp.get(so2 + 2))
+                    a = int(src_sp.get(so2 + 3))
+
+                if target_fmt == PixelFormat.GRAY8:
+                    dst_sp.set(x, u8((r * 2126 + g * 7152 + b * 722 + 5000) // 10000))
+                elif target_fmt == PixelFormat.RGB8:
+                    do: int = x * 3
+                    dst_sp.set(do, u8(r))
+                    dst_sp.set(do + 1, u8(g))
+                    dst_sp.set(do + 2, u8(b))
+                else:
+                    do2: int = x * 4
+                    dst_sp.set(do2, u8(r))
+                    dst_sp.set(do2 + 1, u8(g))
+                    dst_sp.set(do2 + 2, u8(b))
+                    dst_sp.set(do2 + 3, u8(a))
                 x = x + 1
             y = y + 1
         return Image(new_store, self.color_space, _default_alpha_for_format(target_fmt), self.metadata.clone(), self.limits)

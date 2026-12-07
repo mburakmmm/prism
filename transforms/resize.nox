@@ -1,10 +1,12 @@
 import nox.mathx
+from nox.buffer import Span
+from core.color import clamp_u8, linear_to_srgb_channel, srgb_to_linear_channel
 from core.errors import DimensionError
 from core.image import Image, MutableImage
-from core.pixel import Pixel
+from core.pixel import Pixel, PixelFormat
 from transforms.border import pad_image
 from transforms.crop import crop_image
-from transforms.resample import ResampleFilter, sample_area_box, sample_image_at
+from transforms.resample import ResampleFilter, resample_kernel_weight, sample_area_box
 
 __all__: list[str] = ["ResizeFit", "ResizeOptions", "resize_exact", "resize_image", "resize_with_options", "thumbnail"]
 
@@ -81,6 +83,295 @@ class ResizeOptions:
 
         return ResizeOptions(filter, ResizeFit.OUTSIDE, Pixel.transparent(), True, False)
 
+def _clamp_index(v: int, limit: int) -> int:
+    if v < 0:
+        return 0
+    if v >= limit:
+        return limit - 1
+    return v
+
+def _resize_nearest_span(img: Image, out_w: int, out_h: int) -> Image:
+    in_w: int = img.width()
+    in_h: int = img.height()
+    fmt: PixelFormat = img.pixel_format()
+    bpp: int = fmt.bytes_per_pixel()
+    scale_x: float = float(in_w) / float(out_w)
+    scale_y: float = float(in_h) / float(out_h)
+
+    x_map: list[int] = []
+    dx: int = 0
+    while dx < out_w:
+        sx: float = (float(dx) + 0.5) * scale_x - 0.5
+        nx: int = _clamp_index(int(nox.mathx.floor(sx + 0.5)), in_w)
+        x_map.append(nx * bpp)
+        dx = dx + 1
+
+    out_mut: MutableImage = MutableImage.create(out_w, out_h, fmt, Pixel.transparent(), img.limits)
+    dy: int = 0
+    while dy < out_h:
+        sy: float = (float(dy) + 0.5) * scale_y - 0.5
+        ny: int = _clamp_index(int(nox.mathx.floor(sy + 0.5)), in_h)
+        src_sp: Span = img.store.row_span(ny)
+        dst_sp: Span = out_mut.store.row_span(dy)
+        dx = 0
+        if bpp == 1:
+            while dx < out_w:
+                dst_sp.set(dx, src_sp.get(x_map[dx]))
+                dx = dx + 1
+        elif bpp == 3:
+            while dx < out_w:
+                so: int = x_map[dx]
+                do: int = dx * 3
+                dst_sp.set(do, src_sp.get(so))
+                dst_sp.set(do + 1, src_sp.get(so + 1))
+                dst_sp.set(do + 2, src_sp.get(so + 2))
+                dx = dx + 1
+        else:
+            while dx < out_w:
+                so2: int = x_map[dx]
+                do2: int = dx * 4
+                dst_sp.set(do2, src_sp.get(so2))
+                dst_sp.set(do2 + 1, src_sp.get(so2 + 1))
+                dst_sp.set(do2 + 2, src_sp.get(so2 + 2))
+                dst_sp.set(do2 + 3, src_sp.get(so2 + 3))
+                dx = dx + 1
+        dy = dy + 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res
+
+def _resize_separable_span(img: Image, out_w: int, out_h: int, filter: ResampleFilter, alpha_safe: bool, linear_light: bool) -> Image:
+    in_w: int = img.width()
+    in_h: int = img.height()
+    fmt: PixelFormat = img.pixel_format()
+    bpp: int = fmt.bytes_per_pixel()
+    has_a: bool = fmt.has_alpha()
+    use_alpha: bool = alpha_safe and has_a
+
+    rad: int = filter.support_radius()
+    taps: int = 2 * rad
+    scale_x: float = float(in_w) / float(out_w)
+    scale_y: float = float(in_h) / float(out_h)
+
+    # Precompute 1D horizontal tap source offsets & normalized weights
+    x_src: list[int] = []
+    x_w: list[float] = []
+    dx: int = 0
+    while dx < out_w:
+        sx: float = (float(dx) + 0.5) * scale_x - 0.5
+        bx: int = int(nox.mathx.floor(sx))
+        start_x: int = bx - rad + 1
+        sum_wx: float = 0.0
+        t: int = 0
+        while t < taps:
+            ix: int = start_x + t
+            w_val: float = resample_kernel_weight(filter, sx - float(ix))
+            x_src.append(_clamp_index(ix, in_w))
+            x_w.append(w_val)
+            sum_wx = sum_wx + w_val
+            t = t + 1
+        base_idx: int = dx * taps
+        if nox.mathx.abs(sum_wx) > 1.0e-9:
+            inv_sw: float = 1.0 / sum_wx
+            t = 0
+            while t < taps:
+                x_w[base_idx + t] = x_w[base_idx + t] * inv_sw
+                t = t + 1
+        else:
+            x_w[base_idx] = 1.0
+            x_src[base_idx] = _clamp_index(int(nox.mathx.floor(sx + 0.5)), in_w)
+            t = 1
+            while t < taps:
+                x_w[base_idx + t] = 0.0
+                t = t + 1
+        dx = dx + 1
+
+    # Precompute 1D vertical tap source rows & normalized weights
+    y_src: list[int] = []
+    y_w: list[float] = []
+    dy: int = 0
+    while dy < out_h:
+        sy: float = (float(dy) + 0.5) * scale_y - 0.5
+        by: int = int(nox.mathx.floor(sy))
+        start_y: int = by - rad + 1
+        sum_wy: float = 0.0
+        t2: int = 0
+        while t2 < taps:
+            iy: int = start_y + t2
+            w_val2: float = resample_kernel_weight(filter, sy - float(iy))
+            y_src.append(_clamp_index(iy, in_h))
+            y_w.append(w_val2)
+            sum_wy = sum_wy + w_val2
+            t2 = t2 + 1
+        base_idy: int = dy * taps
+        if nox.mathx.abs(sum_wy) > 1.0e-9:
+            inv_swy: float = 1.0 / sum_wy
+            t2 = 0
+            while t2 < taps:
+                y_w[base_idy + t2] = y_w[base_idy + t2] * inv_swy
+                t2 = t2 + 1
+        else:
+            y_w[base_idy] = 1.0
+            y_src[base_idy] = _clamp_index(int(nox.mathx.floor(sy + 0.5)), in_h)
+            t2 = 1
+            while t2 < taps:
+                y_w[base_idy + t2] = 0.0
+                t2 = t2 + 1
+        dy = dy + 1
+
+    # Pass 1: Horizontal filter (in_h x out_w) into flat float arrays
+    mid_len: int = in_h * out_w
+    mid_r: list[float] = []
+    mid_g: list[float] = []
+    mid_b: list[float] = []
+    mid_a: list[float] = []
+    mi: int = 0
+    while mi < mid_len:
+        mid_r.append(0.0)
+        mid_g.append(0.0)
+        mid_b.append(0.0)
+        mid_a.append(0.0)
+        mi = mi + 1
+
+    ry: int = 0
+    while ry < in_h:
+        src_sp: Span = img.store.row_span(ry)
+        row_off: int = ry * out_w
+        dx = 0
+        while dx < out_w:
+            t_off: int = dx * taps
+            acc_r: float = 0.0
+            acc_g: float = 0.0
+            acc_b: float = 0.0
+            acc_a: float = 0.0
+            t3: int = 0
+            while t3 < taps:
+                wt: float = x_w[t_off + t3]
+                if wt != 0.0:
+                    sx_i: int = x_src[t_off + t3]
+                    pr: int = 0
+                    pg: int = 0
+                    pb: int = 0
+                    pa: int = 255
+                    if bpp == 1:
+                        pr = int(src_sp.get(sx_i))
+                        pg = pr
+                        pb = pr
+                    elif bpp == 3:
+                        so: int = sx_i * 3
+                        pr = int(src_sp.get(so))
+                        pg = int(src_sp.get(so + 1))
+                        pb = int(src_sp.get(so + 2))
+                    else:
+                        so2: int = sx_i * 4
+                        pr = int(src_sp.get(so2))
+                        pg = int(src_sp.get(so2 + 1))
+                        pb = int(src_sp.get(so2 + 2))
+                        pa = int(src_sp.get(so2 + 3))
+
+                    wa: float = wt
+                    if use_alpha:
+                        af: float = float(pa) / 255.0
+                        wa = wt * af
+                        acc_a = acc_a + wa
+                    if linear_light:
+                        acc_r = acc_r + wa * srgb_to_linear_channel(pr)
+                        acc_g = acc_g + wa * srgb_to_linear_channel(pg)
+                        acc_b = acc_b + wa * srgb_to_linear_channel(pb)
+                    else:
+                        acc_r = acc_r + wa * float(pr)
+                        acc_g = acc_g + wa * float(pg)
+                        acc_b = acc_b + wa * float(pb)
+                t3 = t3 + 1
+            idx_m: int = row_off + dx
+            mid_r[idx_m] = acc_r
+            mid_g[idx_m] = acc_g
+            mid_b[idx_m] = acc_b
+            if use_alpha:
+                mid_a[idx_m] = acc_a
+            else:
+                mid_a[idx_m] = 1.0
+            dx = dx + 1
+        ry = ry + 1
+
+    # Pass 2: Vertical filter (out_h x out_w) writing directly to dst Span
+    out_mut: MutableImage = MutableImage.create(out_w, out_h, fmt, Pixel.transparent(), img.limits)
+    dy = 0
+    while dy < out_h:
+        dst_sp: Span = out_mut.store.row_span(dy)
+        ty_off: int = dy * taps
+        dx = 0
+        while dx < out_w:
+            sum_r: float = 0.0
+            sum_g: float = 0.0
+            sum_b: float = 0.0
+            sum_a: float = 0.0
+            t4: int = 0
+            while t4 < taps:
+                wt2: float = y_w[ty_off + t4]
+                if wt2 != 0.0:
+                    m_idx: int = y_src[ty_off + t4] * out_w + dx
+                    sum_r = sum_r + wt2 * mid_r[m_idx]
+                    sum_g = sum_g + wt2 * mid_g[m_idx]
+                    sum_b = sum_b + wt2 * mid_b[m_idx]
+                    sum_a = sum_a + wt2 * mid_a[m_idx]
+                t4 = t4 + 1
+
+            out_a: int = 255
+            out_r: int = 0
+            out_g: int = 0
+            out_b: int = 0
+            valid: bool = True
+            if use_alpha:
+                out_a = clamp_u8(int(sum_a * 255.0 + 0.5))
+                if out_a == 0 or nox.mathx.abs(sum_a) <= 1.0e-9:
+                    valid = False
+            elif nox.mathx.abs(sum_a) <= 1.0e-9:
+                valid = False
+
+            if valid:
+                nr: float = sum_r
+                ng: float = sum_g
+                nb: float = sum_b
+                if use_alpha:
+                    inv_a: float = 1.0 / sum_a
+                    nr = nr * inv_a
+                    ng = ng * inv_a
+                    nb = nb * inv_a
+                if linear_light:
+                    out_r = linear_to_srgb_channel(nr)
+                    out_g = linear_to_srgb_channel(ng)
+                    out_b = linear_to_srgb_channel(nb)
+                else:
+                    out_r = clamp_u8(int(nr + 0.5))
+                    out_g = clamp_u8(int(ng + 0.5))
+                    out_b = clamp_u8(int(nb + 0.5))
+
+                if bpp == 1:
+                    dst_sp.set(dx, u8(out_r))
+                elif bpp == 3:
+                    do3: int = dx * 3
+                    dst_sp.set(do3, u8(out_r))
+                    dst_sp.set(do3 + 1, u8(out_g))
+                    dst_sp.set(do3 + 2, u8(out_b))
+                else:
+                    do4: int = dx * 4
+                    dst_sp.set(do4, u8(out_r))
+                    dst_sp.set(do4 + 1, u8(out_g))
+                    dst_sp.set(do4 + 2, u8(out_b))
+                    dst_sp.set(do4 + 3, u8(out_a))
+            dx = dx + 1
+        dy = dy + 1
+
+    res: Image = out_mut.to_image()
+    res.color_space = img.color_space
+    res.alpha_mode = img.alpha_mode
+    res.metadata = img.metadata.clone()
+    return res
+
 def resize_exact(img: Image, out_w: int, out_h: int, filter: ResampleFilter, alpha_safe: bool, linear_light: bool) -> Image:
     """Resize img directly to out_w x out_h using the x+0.5, y+0.5 pixel-center convention."""
     if out_w <= 0 or out_h <= 0:
@@ -92,6 +383,12 @@ def resize_exact(img: Image, out_w: int, out_h: int, filter: ResampleFilter, alp
     if in_w == out_w and in_h == out_h and filter == ResampleFilter.NEAREST:
         return img.clone()
 
+    if filter == ResampleFilter.NEAREST:
+        return _resize_nearest_span(img, out_w, out_h)
+
+    if filter != ResampleFilter.AREA:
+        return _resize_separable_span(img, out_w, out_h, filter, alpha_safe, linear_light)
+
     out_mut: MutableImage = MutableImage.create(out_w, out_h, img.pixel_format(), Pixel.transparent(), img.limits)
     scale_x: float = float(in_w) / float(out_w)
     scale_y: float = float(in_h) / float(out_h)
@@ -101,20 +398,14 @@ def resize_exact(img: Image, out_w: int, out_h: int, filter: ResampleFilter, alp
     dy: int = 0
     while dy < out_h:
         center_y: float = (float(dy) + 0.5) * scale_y
-        sy: float = center_y - 0.5
         box_y0: float = center_y - half_box_h
         box_y1: float = center_y + half_box_h
         dx: int = 0
         while dx < out_w:
-            px: Pixel = Pixel.transparent()
-            if filter == ResampleFilter.AREA:
-                center_x: float = (float(dx) + 0.5) * scale_x
-                box_x0: float = center_x - half_box_w
-                box_x1: float = center_x + half_box_w
-                px = sample_area_box(img, box_x0, box_y0, box_x1, box_y1, alpha_safe, linear_light)
-            else:
-                sx: float = (float(dx) + 0.5) * scale_x - 0.5
-                px = sample_image_at(img, sx, sy, filter, alpha_safe, linear_light)
+            center_x: float = (float(dx) + 0.5) * scale_x
+            box_x0: float = center_x - half_box_w
+            box_x1: float = center_x + half_box_w
+            px: Pixel = sample_area_box(img, box_x0, box_y0, box_x1, box_y1, alpha_safe, linear_light)
             out_mut.set_pixel(dx, dy, px)
             dx = dx + 1
         dy = dy + 1

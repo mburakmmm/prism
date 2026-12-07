@@ -75,7 +75,7 @@ from transforms.resize import ResizeFit, ResizeOptions, resize_exact, resize_ima
 from transforms.rotate import apply_exif_orientation, normalize_orientation, rotate90, rotate180, rotate270, rotate_arbitrary
 from transforms.smart_crop import SmartCropRegion, find_smart_crop, smart_crop
 
-PRISM_VERSION: str = "2.0.0"
+PRISM_VERSION: str = "2.1.0"
 
 def prism_version() -> str:
     """Return the active Prism semantic version string."""

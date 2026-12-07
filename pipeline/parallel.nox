@@ -1,3 +1,4 @@
+from nox.buffer import Span
 from nox.tasks import TaskGroup, TaskHandle
 from core.errors import DimensionError, InvalidImageError, PipelineError, PrismError
 from core.image import Image, MutableImage
@@ -72,12 +73,18 @@ def _clone_plan(plan: ExecutionPlan) -> ExecutionPlan:
     return ExecutionPlan(plan.original_count, cloned_nodes, plan.optimizations_applied, plan.requires_materialization, plan.fingerprint)
 
 def _copy_tile_interior(dst_mut: MutableImage, src_tile: Image, src_x: int, src_y: int, dst_x: int, dst_y: int, w: int, h: int) -> None:
+    bpp: int = dst_mut.pixel_format().bytes_per_pixel()
+    row_bytes: int = w * bpp
+    src_byte_off: int = src_x * bpp
+    dst_byte_off: int = dst_x * bpp
     py: int = 0
     while py < h:
-        px_x: int = 0
-        while px_x < w:
-            dst_mut.set_pixel(dst_x + px_x, dst_y + py, src_tile.get_pixel(src_x + px_x, src_y + py))
-            px_x = px_x + 1
+        src_sp: Span = src_tile.store.row_span(src_y + py)
+        dst_sp: Span = dst_mut.store.row_span(dst_y + py)
+        k: int = 0
+        while k < row_bytes:
+            dst_sp.set(dst_byte_off + k, src_sp.get(src_byte_off + k))
+            k = k + 1
         py = py + 1
 
 async def _run_tile_worker(src_tile: Image, node: PipelineNode) -> Image:

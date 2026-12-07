@@ -2,8 +2,8 @@
 
 > **Verified with:** `noxc 2.2.162` (`/Users/melihburakmemis/.nox-lang/bin/noxc`)  
 > **Host verified:** macOS arm64 (Apple Silicon) — LLVM, QBE, `ios-arm64`, `android-arm64`, `wasm32-wasi` (`wasmtime 51.0.0`), Freestanding  
-> **Date:** 2026-12-02  
-> **Active Release:** `v2.0.0` (Phases F0–F22 Complete)
+> **Date:** 2026-12-08  
+> **Active Release:** `v2.1.0` (Phases F0–F22 + Performance Pass Complete)
 
 ## 1. Core Pixel, I/O, Geometry, PNG, Color/Metadata, Filter, Drawing, GIF, Pipeline, Streaming, HDR, CLI & Adapters (`v0.9.6`)
 

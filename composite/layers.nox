@@ -1,4 +1,7 @@
-from composite.blend import BlendMode, blend_pixel_mode
+import nox.mathx
+from nox.buffer import Span
+from composite.blend import BlendMode
+from core.color import clamp_u8
 from core.errors import InvalidImageError
 from core.image import Image, MutableImage
 from core.pixel import Pixel, PixelFormat
@@ -30,18 +33,34 @@ class Layer:
 
         return Layer(img, offset_x, offset_y, opacity, BlendMode.NORMAL, True)
 
-def paste_image(base: Image, overlay: Image, offset_x: int, offset_y: int, opacity: float, mode: BlendMode) -> Image:
-    """Composite `overlay` onto `base` at `(offset_x, offset_y)` with automatic bounds clipping."""
-    require_finite_float(opacity, "opacity")
-    if opacity < 0.0 or opacity > 1.0:
-        raise InvalidImageError("paste_image opacity must be in range [0.0, 1.0]")
+def _blend_chan_inline(cb: float, cs: float, mode: BlendMode) -> float:
+    match mode:
+        case BlendMode.NORMAL:
+            return cs
+        case BlendMode.MULTIPLY:
+            return cb * cs
+        case BlendMode.SCREEN:
+            return cb + cs - cb * cs
+        case BlendMode.OVERLAY:
+            if cb <= 0.5:
+                return 2.0 * cb * cs
+            return 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs)
+        case BlendMode.DARKEN:
+            if cb < cs:
+                return cb
+            return cs
+        case BlendMode.LIGHTEN:
+            if cb > cs:
+                return cb
+            return cs
+        case BlendMode.DIFFERENCE:
+            return nox.mathx.abs(cb - cs)
 
-    bw: int = base.width()
-    bh: int = base.height()
+def _composite_overlay_onto_mutable(dst_mut: MutableImage, overlay: Image, offset_x: int, offset_y: int, opacity: float, mode: BlendMode) -> None:
+    bw: int = dst_mut.width()
+    bh: int = dst_mut.height()
     ow: int = overlay.width()
     oh: int = overlay.height()
-
-    out_mut: MutableImage = base.convert_format(PixelFormat.RGBA8).to_mutable()
 
     start_x: int = offset_x
     if start_x < 0:
@@ -57,17 +76,114 @@ def paste_image(base: Image, overlay: Image, offset_x: int, offset_y: int, opaci
     if end_y > bh:
         end_y = bh
 
+    if start_x >= end_x or start_y >= end_y:
+        return
+
+    src_fmt: PixelFormat = overlay.pixel_format()
+    src_bpp: int = src_fmt.bytes_per_pixel()
+    inv_255: float = 1.0 / 255.0
+
     y: int = start_y
     while y < end_y:
         sy: int = y - offset_y
+        dst_sp: Span = dst_mut.store.row_span(y)
+        src_sp: Span = overlay.store.row_span(sy)
         x: int = start_x
         while x < end_x:
             sx: int = x - offset_x
-            dst_px: Pixel = out_mut.get_pixel(x, y)
-            src_px: Pixel = overlay.get_pixel(sx, sy)
-            out_mut.set_pixel(x, y, blend_pixel_mode(dst_px, src_px, mode, opacity))
+            sr: int = 0
+            sg: int = 0
+            sb: int = 0
+            sa: int = 255
+            if src_bpp == 1:
+                sr = int(src_sp.get(sx))
+                sg = sr
+                sb = sr
+            elif src_bpp == 3:
+                so: int = sx * 3
+                sr = int(src_sp.get(so))
+                sg = int(src_sp.get(so + 1))
+                sb = int(src_sp.get(so + 2))
+            else:
+                so2: int = sx * 4
+                sr = int(src_sp.get(so2))
+                sg = int(src_sp.get(so2 + 1))
+                sb = int(src_sp.get(so2 + 2))
+                sa = int(src_sp.get(so2 + 3))
+
+            as_f: float = float(sa) * inv_255 * opacity
+            if as_f > 1.0e-7:
+                doff: int = x * 4
+                da: int = int(dst_sp.get(doff + 3))
+                if da == 0:
+                    out_a_only: int = clamp_u8(int(nox.mathx.floor(as_f * 255.0 + 0.5)))
+                    if out_a_only > 0:
+                        dst_sp.set(doff, u8(sr))
+                        dst_sp.set(doff + 1, u8(sg))
+                        dst_sp.set(doff + 2, u8(sb))
+                        dst_sp.set(doff + 3, u8(out_a_only))
+                else:
+                    dr: int = int(dst_sp.get(doff))
+                    dg: int = int(dst_sp.get(doff + 1))
+                    db: int = int(dst_sp.get(doff + 2))
+                    ad_f: float = float(da) * inv_255
+                    out_a_f: float = as_f + ad_f * (1.0 - as_f)
+                    if out_a_f <= 1.0e-7:
+                        dst_sp.set(doff, u8(0))
+                        dst_sp.set(doff + 1, u8(0))
+                        dst_sp.set(doff + 2, u8(0))
+                        dst_sp.set(doff + 3, u8(0))
+                    else:
+                        rb: float = float(dr) * inv_255
+                        gb: float = float(dg) * inv_255
+                        bb: float = float(db) * inv_255
+                        rs: float = float(sr) * inv_255
+                        gs: float = float(sg) * inv_255
+                        bs: float = float(sb) * inv_255
+
+                        br: float = rs
+                        bg: float = gs
+                        bb_m: float = bs
+                        if mode != BlendMode.NORMAL:
+                            br = _blend_chan_inline(rb, rs, mode)
+                            bg = _blend_chan_inline(gb, gs, mode)
+                            bb_m = _blend_chan_inline(bb, bs, mode)
+
+                        one_m_as: float = 1.0 - as_f
+                        one_m_ad: float = 1.0 - ad_f
+                        as_ad: float = as_f * ad_f
+                        as_one_m_ad: float = as_f * one_m_ad
+                        one_m_as_ad: float = one_m_as * ad_f
+
+                        cr_pre: float = as_one_m_ad * rs + as_ad * br + one_m_as_ad * rb
+                        cg_pre: float = as_one_m_ad * gs + as_ad * bg + one_m_as_ad * gb
+                        cb_pre: float = as_one_m_ad * bs + as_ad * bb_m + one_m_as_ad * bb
+
+                        inv_out_a: float = 255.0 / out_a_f
+                        out_a: int = clamp_u8(int(nox.mathx.floor(out_a_f * 255.0 + 0.5)))
+                        if out_a == 0:
+                            dst_sp.set(doff, u8(0))
+                            dst_sp.set(doff + 1, u8(0))
+                            dst_sp.set(doff + 2, u8(0))
+                            dst_sp.set(doff + 3, u8(0))
+                        else:
+                            dst_sp.set(doff, u8(clamp_u8(int(nox.mathx.floor(cr_pre * inv_out_a + 0.5)))))
+                            dst_sp.set(doff + 1, u8(clamp_u8(int(nox.mathx.floor(cg_pre * inv_out_a + 0.5)))))
+                            dst_sp.set(doff + 2, u8(clamp_u8(int(nox.mathx.floor(cb_pre * inv_out_a + 0.5)))))
+                            dst_sp.set(doff + 3, u8(out_a))
             x = x + 1
         y = y + 1
+
+def paste_image(base: Image, overlay: Image, offset_x: int, offset_y: int, opacity: float, mode: BlendMode) -> Image:
+    """Composite `overlay` onto `base` at `(offset_x, offset_y)` with automatic bounds clipping."""
+    require_finite_float(opacity, "opacity")
+    if opacity < 0.0 or opacity > 1.0:
+        raise InvalidImageError("paste_image opacity must be in range [0.0, 1.0]")
+
+    out_mut: MutableImage = base.to_mutable()
+    if base.pixel_format() != PixelFormat.RGBA8:
+        out_mut = base.convert_format(PixelFormat.RGBA8).to_mutable()
+    _composite_overlay_onto_mutable(out_mut, overlay, offset_x, offset_y, opacity, mode)
 
     res: Image = out_mut.to_image()
     res.color_space = base.color_space
@@ -75,15 +191,17 @@ def paste_image(base: Image, overlay: Image, offset_x: int, offset_y: int, opaci
     return res
 
 def composite_layers(base: Image, layers: list[Layer]) -> Image:
-    """Composite an ordered list of Layers onto `base` from bottom to top."""
-    cur: Image = base.convert_format(PixelFormat.RGBA8)
+    """Composite an ordered list of Layers onto `base` in-place on a single RGBA8 surface."""
+    out_mut: MutableImage = base.to_mutable()
+    if base.pixel_format() != PixelFormat.RGBA8:
+        out_mut = base.convert_format(PixelFormat.RGBA8).to_mutable()
     i: int = 0
     while i < len(layers):
         lyr: Layer = layers[i]
         if lyr.visible and lyr.opacity > 0.0:
-            cur = paste_image(cur, lyr.img, lyr.offset_x, lyr.offset_y, lyr.opacity, lyr.blend_mode)
+            _composite_overlay_onto_mutable(out_mut, lyr.img, lyr.offset_x, lyr.offset_y, lyr.opacity, lyr.blend_mode)
         i = i + 1
-    res: Image = cur
+    res: Image = out_mut.to_image()
     res.color_space = base.color_space
     res.metadata = base.metadata.clone()
     return res

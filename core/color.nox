@@ -12,13 +12,23 @@ def clamp_u8(val: int) -> int:
         return 255
     return val
 
+def _build_srgb_to_linear_lut() -> list[float]:
+    lut: list[float] = []
+    i: int = 0
+    while i < 256:
+        s: float = float(i) / 255.0
+        if s <= 0.04045:
+            lut.append(s / 12.92)
+        else:
+            lut.append(((s + 0.055) / 1.055) ** 2.4)
+        i = i + 1
+    return lut
+
+SRGB_TO_LINEAR_LUT: list[float] = _build_srgb_to_linear_lut()
+
 def srgb_to_linear_channel(c_u8: int) -> float:
     """Convert an 8-bit sRGB channel [0..255] to linear light [0.0..1.0]."""
-    clamped: int = clamp_u8(c_u8)
-    s: float = float(clamped) / 255.0
-    if s <= 0.04045:
-        return s / 12.92
-    return ((s + 0.055) / 1.055) ** 2.4
+    return SRGB_TO_LINEAR_LUT[clamp_u8(c_u8)]
 
 def linear_to_srgb_channel(lin: float) -> int:
     """Convert linear light [0.0..1.0] to an 8-bit sRGB channel [0..255]."""

@@ -2,6 +2,17 @@
 
 All notable changes to Prism are documented in this file. Prism follows Semantic Versioning (`MAJOR.MINOR.PATCH`).
 
+## [2.1.0] — 2026-12-08 (Pure-NOX Performance Optimization Pass)
+
+### Changed / Optimized
+
+- `core/color.nox`: Replaced per-pixel `pow(..., 2.4)` in `srgb_to_linear_channel` with a static 256-entry `SRGB_TO_LINEAR_LUT`.
+- `core/image.nox`: Converted `ImageView.to_image()` (`Image.crop()`) and `Image.convert_format()` to `Span` row copies/conversions with zero per-pixel `Pixel` allocations.
+- `transforms/resize.nox` & `transforms/resample.nox`: Implemented 2-pass separable resampling (`_resize_separable_span`) with precomputed normalized tap weight tables and `Span` row access, plus a `Span` fast path for `NEAREST` (`resize_lanczos3_128_to_64` **13.30×** faster on LLVM, `resize_bilinear_128_to_64` **4.10×** faster vs. `v0.9.9`).
+- `composite/layers.nox`: Rewrote `paste_image` and `composite_layers` to composite visible layers onto a single `MutableImage` in-place via `Span` with zero per-layer full-canvas copies (`composite_layers_128x128_4layers` **15.03×** faster on LLVM vs. `v0.9.9`).
+- `codecs/deflate.nox`: Added 256-entry `CRC32_TABLE`, `NMAX=5552` chunked `adler32_bytes`, 64-bit `_BitReader` + 9-bit (512-entry) `_HuffmanTable` fast lookup, cached fixed Huffman tables, and 64-bit buffered `_BitWriter` (`png_decode_128x128` **1.63×** faster, `png_encode_128x128` **1.45×** faster).
+- `filters/enhance.nox` & `pipeline/parallel.nox`: Updated `apply_lut`, `grayscale`, `invert`, `brightness`, `contrast`, and `_copy_tile_interior` to use `Span` row loops and 256-entry LUTs (`batch_8x64x64_process` **2.50×** faster).
+
 ## [2.0.0] — 2026-12-02 (Phase F22 — Mobile Cross-Compilation Verification, Signed Attestation & Optional GPU Backend Interface)
 
 ### Added

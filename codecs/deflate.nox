@@ -4,24 +4,32 @@ from core.limits import checked_add
 
 __all__: list[str] = ["crc32_bytes", "crc32_span", "adler32_bytes", "zlib_decompress", "zlib_compress"]
 
-def _crc32_step(crc: int, byte_val: int) -> int:
-    c: int = (crc ^ byte_val & 255) & 4294967295
-    bit: int = 0
-    while bit < 8:
-        if c & 1 != 0:
-            c = (c >> 1 ^ 3988292384) & 4294967295
-        else:
-            c = c >> 1 & 4294967295
-        bit = bit + 1
-    return c
+def _build_crc32_table() -> list[int]:
+    tbl: list[int] = []
+    n: int = 0
+    while n < 256:
+        c: int = n
+        k: int = 0
+        while k < 8:
+            if (c & 1) != 0:
+                c = ((c >> 1) ^ 3988292384) & 4294967295
+            else:
+                c = (c >> 1) & 4294967295
+            k = k + 1
+        tbl.append(c)
+        n = n + 1
+    return tbl
+
+CRC32_TABLE: list[int] = _build_crc32_table()
 
 def crc32_span(data: Buffer, start: int, length: int) -> int:
-    """Compute IEEE 802.3 CRC-32 over data[start : start + length]."""
+    """Compute IEEE 802.3 CRC-32 over data[start : start + length] via 256-entry lookup table."""
     crc: int = 4294967295
     end_pos: int = start + length
     i: int = start
     while i < end_pos:
-        crc = _crc32_step(crc, int(data.get(i)))
+        b: int = int(data.get(i))
+        crc = (((crc >> 8) & 16777215) ^ CRC32_TABLE[(crc ^ b) & 255]) & 4294967295
         i = i + 1
     return (crc ^ 4294967295) & 4294967295
 
@@ -30,71 +38,96 @@ def crc32_bytes(data: Buffer) -> int:
     return crc32_span(data, 0, data.len())
 
 def adler32_bytes(data: Buffer) -> int:
-    """Compute RFC 1950 Adler-32 checksum over data."""
+    """Compute RFC 1950 Adler-32 checksum over data using NMAX=5552 deferred modulo."""
     s1: int = 1
     s2: int = 0
     n: int = data.len()
     i: int = 0
     while i < n:
-        s1 = (s1 + int(data.get(i))) % 65521
-        s2 = (s2 + s1) % 65521
-        i = i + 1
-    return (s2 << 16 | s1) & 4294967295
+        end_chunk: int = i + 5552
+        if end_chunk > n:
+            end_chunk = n
+        while i < end_chunk:
+            s1 = s1 + int(data.get(i))
+            s2 = s2 + s1
+            i = i + 1
+        s1 = s1 % 65521
+        s2 = s2 % 65521
+    return ((s2 << 16) | s1) & 4294967295
 
 class _BitReader:
     data: Buffer
     byte_pos: int
-    bit_pos: int
     limit_pos: int
+    bit_buf: int
+    bit_cnt: int
 
     def __init__(self, data: Buffer, start_pos: int, limit_pos: int) -> None:
         self.data = data
         self.byte_pos = start_pos
-        self.bit_pos = 0
         self.limit_pos = limit_pos
+        self.bit_buf = 0
+        self.bit_cnt = 0
+
+    def ensure_bits(self, need: int) -> None:
+
+        while self.bit_cnt < need and self.byte_pos < self.limit_pos:
+            self.bit_buf = self.bit_buf | (int(self.data.get(self.byte_pos)) << self.bit_cnt)
+            self.bit_cnt = self.bit_cnt + 8
+            self.byte_pos = self.byte_pos + 1
 
     def read_bit(self) -> int:
 
-        if self.byte_pos >= self.limit_pos:
-            raise CorruptDataError("unexpected end of DEFLATE bit stream")
-        b: int = int(self.data.get(self.byte_pos))
-        bit: int = b >> self.bit_pos & 1
-        self.bit_pos = self.bit_pos + 1
-        if self.bit_pos == 8:
-            self.bit_pos = 0
+        if self.bit_cnt == 0:
+            if self.byte_pos >= self.limit_pos:
+                raise CorruptDataError("unexpected end of DEFLATE bit stream")
+            self.bit_buf = int(self.data.get(self.byte_pos))
+            self.bit_cnt = 8
             self.byte_pos = self.byte_pos + 1
+        bit: int = self.bit_buf & 1
+        self.bit_buf = self.bit_buf >> 1
+        self.bit_cnt = self.bit_cnt - 1
         return bit
 
     def read_bits(self, count: int) -> int:
 
-        val: int = 0
-        i: int = 0
-        while i < count:
-            b: int = self.read_bit()
-            val = val | b << i
-            i = i + 1
+        if count == 0:
+            return 0
+        self.ensure_bits(count)
+        if self.bit_cnt < count:
+            raise CorruptDataError("unexpected end of DEFLATE bit stream")
+        mask: int = (1 << count) - 1
+        val: int = self.bit_buf & mask
+        self.bit_buf = self.bit_buf >> count
+        self.bit_cnt = self.bit_cnt - count
         return val
 
     def align_to_byte(self) -> None:
 
-        if self.bit_pos != 0:
-            self.bit_pos = 0
-            self.byte_pos = self.byte_pos + 1
+        drop: int = self.bit_cnt & 7
+        if drop != 0:
+            self.bit_buf = self.bit_buf >> drop
+            self.bit_cnt = self.bit_cnt - drop
 
     def read_aligned_u8(self) -> int:
 
         self.align_to_byte()
+        if self.bit_cnt >= 8:
+            v: int = self.bit_buf & 255
+            self.bit_buf = self.bit_buf >> 8
+            self.bit_cnt = self.bit_cnt - 8
+            return v
         if self.byte_pos >= self.limit_pos:
             raise CorruptDataError("unexpected end of DEFLATE stream reading aligned byte")
-        v: int = int(self.data.get(self.byte_pos))
+        v2: int = int(self.data.get(self.byte_pos))
         self.byte_pos = self.byte_pos + 1
-        return v
+        return v2
 
     def read_aligned_u16_le(self) -> int:
 
         lo: int = self.read_aligned_u8()
         hi: int = self.read_aligned_u8()
-        return lo | hi << 8
+        return lo | (hi << 8)
 
     def read_aligned_u32_be(self) -> int:
 
@@ -102,12 +135,14 @@ class _BitReader:
         b1: int = self.read_aligned_u8()
         b2: int = self.read_aligned_u8()
         b3: int = self.read_aligned_u8()
-        return (b0 << 24 | b1 << 16 | b2 << 8 | b3) & 4294967295
+        return ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) & 4294967295
 
 class _HuffmanTable:
     max_bits: int
     counts: list[int]
     symbols: list[int]
+    fast_sym: list[int]
+    fast_len: list[int]
 
     def __init__(self, code_lengths: list[int], num_symbols: int) -> None:
         self.max_bits = 15
@@ -137,16 +172,21 @@ class _HuffmanTable:
             bits = bits + 1
 
         offsets: list[int] = []
+        next_code: list[int] = []
         i = 0
         while i <= 15:
             offsets.append(0)
+            next_code.append(0)
             i = i + 1
 
         total_syms: int = 0
+        code_acc: int = 0
         bits = 1
         while bits <= 15:
             offsets[bits] = total_syms
             total_syms = total_syms + self.counts[bits]
+            code_acc = (code_acc + self.counts[bits - 1]) << 1
+            next_code[bits] = code_acc
             bits = bits + 1
 
         self.symbols = []
@@ -155,6 +195,14 @@ class _HuffmanTable:
             self.symbols.append(0)
             i = i + 1
 
+        self.fast_sym = []
+        self.fast_len = []
+        f_i: int = 0
+        while f_i < 512:
+            self.fast_sym.append(0)
+            self.fast_len.append(0)
+            f_i = f_i + 1
+
         sym = 0
         while sym < num_symbols:
             cl2: int = code_lengths[sym]
@@ -162,21 +210,46 @@ class _HuffmanTable:
                 pos: int = offsets[cl2]
                 self.symbols[pos] = sym
                 offsets[cl2] = pos + 1
+
+                msb_code: int = next_code[cl2]
+                next_code[cl2] = msb_code + 1
+                if cl2 <= 9:
+                    rev: int = 0
+                    b: int = 0
+                    mc: int = msb_code
+                    while b < cl2:
+                        rev = (rev << 1) | (mc & 1)
+                        mc = mc >> 1
+                        b = b + 1
+                    step: int = 1 << cl2
+                    fill: int = rev
+                    while fill < 512:
+                        self.fast_sym[fill] = sym
+                        self.fast_len[fill] = cl2
+                        fill = fill + step
             sym = sym + 1
 
     def decode_symbol(self, br: _BitReader) -> int:
+
+        br.ensure_bits(9)
+        peek: int = br.bit_buf & 511
+        flen: int = self.fast_len[peek]
+        if flen > 0 and flen <= br.bit_cnt:
+            br.bit_buf = br.bit_buf >> flen
+            br.bit_cnt = br.bit_cnt - flen
+            return self.fast_sym[peek]
 
         code: int = 0
         first: int = 0
         index: int = 0
         bits: int = 1
         while bits <= 15:
-            code = code << 1 | br.read_bit()
+            code = (code << 1) | br.read_bit()
             cnt: int = self.counts[bits]
             if code - first < cnt:
                 return self.symbols[index + (code - first)]
             index = index + cnt
-            first = first + cnt << 1
+            first = (first + cnt) << 1
             bits = bits + 1
         raise CorruptDataError("invalid Huffman code encountered in DEFLATE stream")
 
@@ -204,6 +277,9 @@ def _build_fixed_dist_table() -> _HuffmanTable:
         lengths.append(5)
         i = i + 1
     return _HuffmanTable(lengths, 32)
+
+_FIXED_LIT_TABLE: _HuffmanTable = _build_fixed_lit_table()
+_FIXED_DIST_TABLE: _HuffmanTable = _build_fixed_dist_table()
 
 LEN_BASE: list[int] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
 
@@ -337,8 +413,8 @@ def zlib_decompress(data: Buffer, max_output_bytes: int) -> Buffer:
 
     br: _BitReader = _BitReader(data, 2, total_in)
     out_bytes: list[u8] = []
-    fixed_lit: _HuffmanTable = _build_fixed_lit_table()
-    fixed_dist: _HuffmanTable = _build_fixed_dist_table()
+    fixed_lit: _HuffmanTable = _FIXED_LIT_TABLE
+    fixed_dist: _HuffmanTable = _FIXED_DIST_TABLE
 
     bfinal: int = 0
     while bfinal == 0:
@@ -397,17 +473,30 @@ class _BitWriter:
 
     def write_bits_lsb(self, val: int, count: int) -> None:
 
-        i: int = 0
-        while i < count:
-            self.write_bit(val >> i & 1)
-            i = i + 1
+        if count <= 0:
+            return
+        self.cur_byte = self.cur_byte | ((val & ((1 << count) - 1)) << self.bit_count)
+        self.bit_count = self.bit_count + count
+        while self.bit_count >= 8:
+            self.bytes_out.append(u8(self.cur_byte & 255))
+            self.cur_byte = self.cur_byte >> 8
+            self.bit_count = self.bit_count - 8
 
     def write_huff_msb(self, code: int, length: int) -> None:
 
-        i: int = length - 1
-        while i >= 0:
-            self.write_bit(code >> i & 1)
-            i = i - 1
+        rev: int = 0
+        i: int = 0
+        c: int = code
+        while i < length:
+            rev = (rev << 1) | (c & 1)
+            c = c >> 1
+            i = i + 1
+        self.cur_byte = self.cur_byte | (rev << self.bit_count)
+        self.bit_count = self.bit_count + length
+        while self.bit_count >= 8:
+            self.bytes_out.append(u8(self.cur_byte & 255))
+            self.cur_byte = self.cur_byte >> 8
+            self.bit_count = self.bit_count - 8
 
     def flush_to_byte(self) -> None:
 
